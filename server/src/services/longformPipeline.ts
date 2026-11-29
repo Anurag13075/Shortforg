@@ -370,6 +370,8 @@ export class LongformPipelineService {
             );
           }
           this.addLog(projectId, 'success', '☁️ Saved master video & thumbnail permanently to S3 Object Storage.');
+          // Clean up temporary segment checkpoints from S3 so the 2GB bucket quota never fills up
+          ObjectStorageService.deletePrefix(`longform/${projectId}/segments/`).catch(() => {});
         } catch (s3Err: any) {
           this.addLog(projectId, 'warn', `S3 upload warning (kept local): ${s3Err.message}`);
         }
@@ -429,6 +431,8 @@ export class LongformPipelineService {
     // Prepare rich timestamped source summaries so the AI Director sees the full arc
     const sourcesSummary = sources.map((src) => {
       const words = src.transcript?.words || [];
+      const wordsPerMin = src.duration > 0 ? Math.round((words.length / src.duration) * 60) : 0;
+      const speechTag = wordsPerMin < 15 ? 'SILENT GAMEPLAY (NO COMMENTARY — DO NOT USE AS LONG SOLO CHAPTER)' : `ACTIVE COMMENTARY (${wordsPerMin} words/min)`;
       const totalWords = words.length;
       const step = Math.max(1, Math.floor(totalWords / 30));
       const sampledQuotes: string[] = [];
@@ -441,6 +445,7 @@ export class LongformPipelineService {
       return `--- SOURCE VIDEO #${src.index} ---
 Title: "${src.title}"
 Total Duration: ${Math.round(src.duration)}s
+Audio Type: ${speechTag}
 Sampled Timeline Excerpts:
 ${sampledQuotes.slice(0, 28).join('\n')}`;
     }).join('\n\n');
@@ -461,9 +466,10 @@ CRITICAL DIRECTING PRINCIPLES:
    - Chapters 4-6 (Act 2 — Escalation & Deep Dive): Builds momentum with deeper evidence, comparisons, or gameplay/story twists so each chapter naturally leads into the next.
    - Chapters 7-8 (Act 3 — Climax / Biggest Reveal): The highest-stakes moment or twist across the sources.
    - Final Chapter (Grand Takeaway): Ties every thread together for a clean, satisfying ending.
-3. USE EVERY SOURCE & KEEP COHESION:
-   - Include segments from EVERY available source video (0 to ${sources.length - 1}) so nothing the user provided is wasted.
-   - Target total duration around ${Math.round(targetDurationSeconds / 60)} minutes (${targetDurationSeconds}s) by creating 7 to 10 chapters of 45 to 95 seconds each.
+3. GROUP BY SOURCE & AVOID SILENT DEAD AIR:
+   - NEVER jump randomly back and forth between sources (e.g. avoid 2->0->1->2->0). Group chapters from the same source into clean, continuous Acts (e.g., all Source 0 chapters together, then Source 1, then Source 2) so the viewer isn't jarred by constant voice changes!
+   - If a source is marked "SILENT GAMEPLAY (NO COMMENTARY)", NEVER give it a long 60s silent chapter — keep any silent gameplay chapter short (15-25s) or skip it for spoken chapters.
+   - Target total duration around ${Math.round(targetDurationSeconds / 60)} minutes (${targetDurationSeconds}s) by creating 6 to 9 chapters of 50 to 95 seconds each.
    - Every chapter's "summary" should explain how it connects smoothly from the previous chapter to the next.
 4. ACCURATE TIMESTAMPS:
    - "start_time" and "end_time" must be in seconds within that source video's total duration.
@@ -753,8 +759,8 @@ Analyze all ${sources.length} videos and synthesize a complete 7-10 chapter cohe
       const src = sources[ch.source_index] || sources[0];
       const segProgress = Math.round(55 + (i / chapters.length) * 33);
 
-      // 2. Spoken Narrator Bridge before Chapters 2..N
-      if (narratorEnabled && i > 0 && ch.bridge_narration) {
+      // 2. Spoken Narrator Bridge ONLY when transitioning between different source videos (keeps Acts smooth)
+      if (narratorEnabled && i > 0 && ch.source_index !== chapters[i - 1].source_index && ch.bridge_narration) {
         const bridgePath = await this.renderBridgeIfNeeded({
           projectId,
           segmentsDir,

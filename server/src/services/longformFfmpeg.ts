@@ -130,7 +130,7 @@ Dialogue: 0,0:00:00.35,${endStamp},BridgeHeadline,,0,0,0,,{\\fad(300,350)}${clea
     const escapedAssPath = this.escapeFilterPath(assPath);
 
     // Muted source gameplay with subtle slow-mo + Ken Burns push-in + dark cinema grade
-    const vf = [
+    const vfChain = [
       `setpts=1.08*PTS`,
       `scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080`,
       `scale=w='trunc(1920*(1+0.05*t/${durStr})/2)*2':h=-2:eval=frame,crop=1920:1080`,
@@ -141,9 +141,10 @@ Dialogue: 0,0:00:00.35,${endStamp},BridgeHeadline,,0,0,0,,{\\fad(300,350)}${clea
       `fade=t=in:st=0:d=0.35,fade=t=out:st=${fadeOutStart}:d=0.35`
     ].join(',');
 
-    // Mix crisp narrator voiceover (-14 LUFS) over subtle synthesized low-end documentary synth pad (-26 dB)
+    // Single unified -filter_complex for BOTH video and audio (FFmpeg forbids combining -vf with -filter_complex)
     const filterComplex = [
-      `[1:a]adelay=200|200,apad=pad_dur=0.4,loudnorm=I=-14:TP=-1.0:LRA=7[vo]`,
+      `[0:v]${vfChain}[vout]`,
+      `[1:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=200|200,apad=pad_dur=0.4,loudnorm=I=-14:TP=-1.0:LRA=7[vo]`,
       `sine=f=55:d=${durStr}[s1]`,
       `sine=f=82.41:d=${durStr}[s2]`,
       `sine=f=110:d=${durStr}[s3]`,
@@ -157,9 +158,8 @@ Dialogue: 0,0:00:00.35,${endStamp},BridgeHeadline,,0,0,0,,{\\fad(300,350)}${clea
       '-i', sourceVideoPath,
       '-i', narratorAudioPath,
       '-t', durStr,
-      '-vf', vf,
       '-filter_complex', filterComplex,
-      '-map', '0:v',
+      '-map', '[vout]',
       '-map', '[aout]',
       '-threads', '2',
       '-c:v', 'libx264',
