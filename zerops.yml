@@ -34,7 +34,7 @@ zerops:
       envVariables:
         NODE_ENV: production
         PORT: 3001
-        RENDER_MODE: local
+        RENDER_MODE: remote
         DATABASE_URL: ${db_connectionString}
         S3_ENDPOINT: ${s3_apiUrl}
         S3_ACCESS_KEY_ID: ${s3_accessKeyId}
