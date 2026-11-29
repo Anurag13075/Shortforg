@@ -12,8 +12,8 @@ import {
 import { HealthInfo, Channel } from '../types';
 
 interface SidebarProps {
-  currentTab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform';
-  onSelectTab: (tab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform') => void;
+  currentTab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform' | 'script_studio';
+  onSelectTab: (tab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform' | 'script_studio') => void;
   activeProjectId: string | null;
   channels: Channel[];
   health: HealthInfo | null;
@@ -86,13 +86,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           )}
 
+          <button onClick={() => onSelectTab('script_studio')} className={navItemClass(currentTab === 'script_studio')}>
+            <div className="flex items-center gap-2.5">
+              <Sparkles className={`w-4 h-4 transition-colors ${currentTab === 'script_studio' ? 'text-emerald-300' : 'text-zinc-400 group-hover:text-emerald-300'}`} />
+              <span>Script Studio</span>
+            </div>
+            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/25 text-emerald-300">
+              PRO
+            </span>
+          </button>
+
           <button onClick={() => onSelectTab('longform')} className={navItemClass(currentTab === 'longform')}>
             <div className="flex items-center gap-2.5">
               <Video className={`w-4 h-4 transition-colors ${currentTab === 'longform' ? 'text-violet-300' : 'text-zinc-400 group-hover:text-violet-300'}`} />
-              <span>Long-Form Studio</span>
+              <span>Long-Form (Legacy)</span>
             </div>
-            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-md bg-violet-500/15 border border-violet-400/25 text-violet-300">
-              16:9
+            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-md bg-zinc-500/15 border border-zinc-400/25 text-zinc-300">
+              Legacy
             </span>
           </button>
 

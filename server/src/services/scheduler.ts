@@ -42,20 +42,20 @@ export class SchedulerService {
     const nowIso = new Date().toISOString();
 
     // Query pending posts that are due
-    const dueItems = db.prepare(`
+    const dueItems = await db.all<QueueRecord & {
+      video_path: string;
+      thumbnail_path: string | null;
+      clip_title: string;
+      caption: string | null;
+      hashtags: string | null;
+    }>(`
       SELECT q.*, c.video_path, c.thumbnail_path, c.title as clip_title, c.caption, c.hashtags
       FROM schedule_queue q
       JOIN clips c ON q.clip_id = c.id
       WHERE q.status = 'scheduled' AND q.scheduled_time <= ?
       ORDER BY q.scheduled_time ASC
       LIMIT 5
-    `).all(nowIso) as (QueueRecord & {
-      video_path: string;
-      thumbnail_path: string | null;
-      clip_title: string;
-      caption: string | null;
-      hashtags: string | null;
-    })[];
+    `, nowIso);
 
     for (const item of dueItems) {
       await this.uploadQueueItem(item);
@@ -75,8 +75,7 @@ export class SchedulerService {
     const now = new Date().toISOString();
 
     // Mark as posting
-    db.prepare("UPDATE schedule_queue SET status = 'posting', updated_at = ? WHERE id = ?")
-      .run(now, item.id);
+    await db.run("UPDATE schedule_queue SET status = 'posting', updated_at = ? WHERE id = ?", now, item.id);
 
     try {
       let parsedHashtags: string[] = [];
@@ -112,8 +111,8 @@ export class SchedulerService {
       // Auto-recover clip file if wiped by container restart/redeploy
       if (!videoPath || !fs.existsSync(videoPath)) {
         console.warn(`⚠️ Scheduled Short "${item.clip_title}" file missing on disk (${videoPath}). Attempting auto-recovery...`);
-        const clip = db.prepare('SELECT * FROM clips WHERE id = ?').get(item.clip_id) as ClipRecord | undefined;
-        const project = clip ? (db.prepare('SELECT * FROM projects WHERE id = ?').get(clip.project_id) as ProjectRecord | undefined) : undefined;
+        const clip = await db.get<ClipRecord>('SELECT * FROM clips WHERE id = ?', item.clip_id);
+        const project = clip ? await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', clip.project_id) : undefined;
 
         if (!clip || !project) {
           throw new Error('Clip or parent project not found in database.');
@@ -131,8 +130,8 @@ export class SchedulerService {
           }
           console.log(`📥 Re-downloading source video for project "${project.title || project.id}" to recover scheduled Short...`);
           const dl = await downloadYouTubeVideo(project.youtube_url, projectDir);
-          db.prepare('UPDATE projects SET source_video_path = ?, updated_at = ? WHERE id = ?')
-            .run(dl.filePath, new Date().toISOString(), project.id);
+          await db.run('UPDATE projects SET source_video_path = ?, updated_at = ? WHERE id = ?',
+            dl.filePath, new Date().toISOString(), project.id);
         }
 
         // Re-render the clip & thumbnail
@@ -166,7 +165,7 @@ export class SchedulerService {
 
       console.log(`🚀 Uploading Short "${item.clip_title}" to YouTube channel ${item.channel_id}...`);
 
-      let result: { videoId: string; videoUrl: string };
+      let result: { videoId: string; videoUrl: string; privacyStatus: string; forcedPrivate: boolean };
       try {
         result = await YouTubeService.uploadShort({
           channelId: item.channel_id,
@@ -174,7 +173,8 @@ export class SchedulerService {
           thumbnailPath,
           title: item.clip_title,
           caption: item.caption,
-          hashtags: parsedHashtags
+          hashtags: parsedHashtags,
+          aiDisclosure: Boolean(item.ai_disclosure)
         });
       } finally {
         for (const f of tempFiles) {
@@ -182,39 +182,45 @@ export class SchedulerService {
         }
       }
 
-      // Mark posted
-      db.prepare(`
+      // Mark posted and store verified privacyStatus
+      await db.run(`
         UPDATE schedule_queue
         SET status = 'posted',
             youtube_video_id = ?,
+            privacy_status = ?,
             posted_at = ?,
-            error_message = NULL,
+            error_message = ?,
             updated_at = ?
         WHERE id = ?
-      `).run(result.videoId, new Date().toISOString(), new Date().toISOString(), item.id);
+      `,
+        result.videoId,
+        result.privacyStatus,
+        new Date().toISOString(),
+        result.forcedPrivate ? 'Uploaded as PRIVATE (unverified YouTube API project — publish manually in YouTube Studio or complete Google API compliance audit).' : null,
+        new Date().toISOString(),
+        item.id
+      );
 
-      console.log(`✅ Successfully published Short: ${result.videoUrl}`);
+      console.log(`✅ Successfully published Short: ${result.videoUrl} (privacy: ${result.privacyStatus})`);
     } catch (err: any) {
-      const newRetryCount = item.retry_count + 1;
+      const newRetryCount = (item.retry_count || 0) + 1;
       const errorMsg = err.message || 'Unknown upload failure';
       console.error(`❌ Upload failed for queue item ${item.id} (Attempt ${newRetryCount}/3): ${errorMsg}`);
 
-      const isPermanent = /Reconnect needed|invalid_grant|Uploaded source video was lost|not found in database/i.test(errorMsg);
+      const isPermanent = /Reconnect needed|invalid_grant|Uploaded source video was lost|not found in database|quotaExceeded/i.test(errorMsg);
 
       if (isPermanent || newRetryCount >= 3) {
-        // Exceeded retries or permanent error, mark as failed
-        db.prepare(`
+        await db.run(`
           UPDATE schedule_queue
           SET status = 'failed',
               retry_count = ?,
               error_message = ?,
               updated_at = ?
           WHERE id = ?
-        `).run(newRetryCount, errorMsg, new Date().toISOString(), item.id);
+        `, newRetryCount, errorMsg, new Date().toISOString(), item.id);
       } else {
-        // Re-schedule for retry in 5 minutes
         const nextRetry = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-        db.prepare(`
+        await db.run(`
           UPDATE schedule_queue
           SET status = 'scheduled',
               scheduled_time = ?,
@@ -222,7 +228,7 @@ export class SchedulerService {
               error_message = ?,
               updated_at = ?
           WHERE id = ?
-        `).run(nextRetry, newRetryCount, errorMsg, new Date().toISOString(), item.id);
+        `, nextRetry, newRetryCount, errorMsg, new Date().toISOString(), item.id);
       }
     }
   }
@@ -245,7 +251,7 @@ export class SchedulerService {
   }
 
   
-  static autoScheduleApproved(channelId: string, clipsPerDay: number = 2, projectId?: string): { scheduledCount: number } {
+  static async autoScheduleApproved(channelId: string, clipsPerDay: number = 2, projectId?: string): Promise<{ scheduledCount: number }> {
     let query = `
       SELECT c.* FROM clips c
       WHERE (c.status = 'approved' OR (c.status = 'draft' AND c.video_path IS NOT NULL))
@@ -259,27 +265,27 @@ export class SchedulerService {
     }
 
     query += ' ORDER BY c.virality_score DESC ';
-    const unscheduledClips = db.prepare(query).all(...params) as ClipRecord[];
+    const unscheduledClips = await db.all<ClipRecord>(query, ...params);
 
     if (unscheduledClips.length === 0) {
       return { scheduledCount: 0 };
     }
 
-    // Peak IST slots: [Hour, Minute]
+    // Peak IST slots: [Hour, Minute] (all inside 07:00-22:00 IST with >= 3h spacing)
     const istSlots: [number, number][] = clipsPerDay === 1
-      ? [[18, 30]] // 6:30 PM IST
+      ? [[18, 30]]
       : clipsPerDay === 2
-      ? [[13, 30], [18, 30]] // 1:30 PM and 6:30 PM IST
+      ? [[13, 30], [18, 30]]
       : clipsPerDay === 3
-      ? [[9, 0], [13, 30], [18, 30]] // 9:00 AM, 1:30 PM, 6:30 PM IST
-      : [[9, 0], [13, 30], [18, 30], [21, 0]]; // 9:00 AM, 1:30 PM, 6:30 PM, 9:00 PM IST
+      ? [[9, 0], [13, 30], [18, 30]]
+      : [[9, 0], [13, 30], [17, 30], [21, 0]];
 
     // Find the latest scheduled post to continue spacing from there
-    const latestQueue = db.prepare(`
+    const latestQueue = await db.get<{ scheduled_time: string }>(`
       SELECT scheduled_time FROM schedule_queue
       WHERE channel_id = ? AND status = 'scheduled'
       ORDER BY scheduled_time DESC LIMIT 1
-    `).get(channelId) as { scheduled_time: string } | undefined;
+    `, channelId);
 
     let dayOffset = 0;
     const now = new Date();
@@ -291,7 +297,6 @@ export class SchedulerService {
     }
 
     let slotIdx = 0;
-    // Find the first upcoming slot today or move to tomorrow
     while (slotIdx < istSlots.length) {
       const candidateDate = this.getIstSlotDate(dayOffset, istSlots[slotIdx][0], istSlots[slotIdx][1]);
       if (candidateDate.getTime() > now.getTime() + 15 * 60 * 1000) {
@@ -307,40 +312,69 @@ export class SchedulerService {
     const nowIso = new Date().toISOString();
     let scheduledCount = 0;
 
-    const insertStmt = db.prepare(`
-      INSERT INTO schedule_queue (id, clip_id, channel_id, scheduled_time, status, retry_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'scheduled', 0, ?, ?)
-    `);
-
-    db.transaction(() => {
+    await db.transaction(async (tx) => {
       for (const clip of unscheduledClips) {
         const [slotH, slotM] = istSlots[slotIdx];
         const targetDate = this.getIstSlotDate(dayOffset, slotH, slotM);
 
-        insertStmt.run(
-          uuidv4(),
-          clip.id,
-          channelId,
-          targetDate.toISOString(),
-          nowIso,
-          nowIso
-        );
+        await tx.run(`
+          INSERT INTO schedule_queue (id, clip_id, channel_id, scheduled_time, status, retry_count, created_at, updated_at)
+          VALUES (?, ?, ?, ?, 'scheduled', 0, ?, ?)
+        `, uuidv4(), clip.id, channelId, targetDate.toISOString(), nowIso, nowIso);
 
-        db.prepare("UPDATE clips SET status = 'scheduled', assigned_channel_id = ?, updated_at = ? WHERE id = ?")
-          .run(channelId, nowIso, clip.id);
+        await tx.run("UPDATE clips SET status = 'scheduled', assigned_channel_id = ?, updated_at = ? WHERE id = ?",
+          channelId, nowIso, clip.id);
 
         scheduledCount++;
 
-        // Advance to next slot
         slotIdx++;
         if (slotIdx >= istSlots.length) {
           slotIdx = 0;
           dayOffset++;
         }
       }
-    })();
+    });
 
     return { scheduledCount };
+  }
+
+  /**
+   * Validate schedule slot is inside 07:00-22:00 IST and >= 3 hours away from other scheduled posts on the channel
+   */
+  static async validateScheduleSlot(
+    channelId: string,
+    targetDate: Date,
+    minHoursApart: number = 3,
+    windowStartHourIst: number = 7,
+    windowEndHourIst: number = 22
+  ): Promise<{ valid: boolean; reason?: string }> {
+    const istOffsetMs = 5.5 * 3600 * 1000;
+    const istDate = new Date(targetDate.getTime() + istOffsetMs);
+    const istHour = istDate.getUTCHours() + istDate.getUTCMinutes() / 60;
+
+    if (istHour < windowStartHourIst || istHour > windowEndHourIst) {
+      return {
+        valid: false,
+        reason: `Scheduled time must be between ${String(windowStartHourIst).padStart(2, '0')}:00 and ${String(windowEndHourIst).padStart(2, '0')}:00 IST.`
+      };
+    }
+
+    const existing = await db.all<{ scheduled_time: string }>(
+      "SELECT scheduled_time FROM schedule_queue WHERE channel_id = ? AND status = 'scheduled'",
+      channelId
+    );
+    const minMs = minHoursApart * 3600 * 1000;
+    for (const row of existing) {
+      const diff = Math.abs(new Date(row.scheduled_time).getTime() - targetDate.getTime());
+      if (diff < minMs) {
+        return {
+          valid: false,
+          reason: `Must be at least ${minHoursApart} hours apart from existing scheduled post (${new Date(row.scheduled_time).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}).`
+        };
+      }
+    }
+
+    return { valid: true };
   }
 
   /**
@@ -349,7 +383,7 @@ export class SchedulerService {
   static async processDueLongformPosts() {
     const nowIso = new Date().toISOString();
 
-    const dueLongform = db.prepare(`
+    const dueLongform = await db.all<LongformProjectRecord>(`
       SELECT *
       FROM longform_projects
       WHERE schedule_status = 'scheduled'
@@ -358,7 +392,7 @@ export class SchedulerService {
         AND assigned_channel_id IS NOT NULL
       ORDER BY scheduled_time ASC
       LIMIT 2
-    `).all(nowIso) as LongformProjectRecord[];
+    `, nowIso);
 
     for (const proj of dueLongform) {
       await this.uploadLongformProject(proj);
@@ -367,8 +401,7 @@ export class SchedulerService {
 
   static async uploadLongformProject(proj: LongformProjectRecord) {
     const now = new Date().toISOString();
-    db.prepare("UPDATE longform_projects SET schedule_status = 'posting', updated_at = ? WHERE id = ?")
-      .run(now, proj.id);
+    await db.run("UPDATE longform_projects SET schedule_status = 'posting', updated_at = ? WHERE id = ?", now, proj.id);
 
     const tempFiles: string[] = [];
     try {
@@ -403,7 +436,7 @@ export class SchedulerService {
       if (!fs.existsSync(videoFullPath)) {
         console.warn(`⚠️ Scheduled Long-Form Video "${proj.title || proj.topic}" missing on disk (${videoFullPath}). Auto-recovering...`);
         await LongformPipelineService.runPipeline(proj.id);
-        const refreshed = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(proj.id) as LongformProjectRecord | undefined;
+        const refreshed = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', proj.id);
         if (!refreshed || refreshed.status !== 'completed' || !refreshed.video_path) {
           throw new Error(refreshed?.error_message || 'Auto-recovery synthesis failed');
         }
@@ -462,28 +495,38 @@ export class SchedulerService {
         thumbnailPath: thumbFullPath,
         title: proj.title || proj.topic,
         description,
-        tags: ['GTA6', 'GrandTheftAuto6', 'RockstarGames', 'GTA6Leaks', 'Gaming']
+        tags: ['GTA6', 'GrandTheftAuto6', 'RockstarGames', 'GTA6Leaks', 'Gaming'],
+        aiDisclosure: Boolean(proj.ai_disclosure)
       });
 
-      db.prepare(`
+      await db.run(`
         UPDATE longform_projects
         SET schedule_status = 'posted',
             youtube_video_id = ?,
+            privacy_status = ?,
             posted_at = ?,
+            error_message = ?,
             updated_at = ?
         WHERE id = ?
-      `).run(result.videoId, new Date().toISOString(), new Date().toISOString(), proj.id);
+      `,
+        result.videoId,
+        result.privacyStatus,
+        new Date().toISOString(),
+        result.forcedPrivate ? 'Uploaded as PRIVATE (unverified YouTube API project — publish manually in YouTube Studio or complete Google API compliance audit).' : null,
+        new Date().toISOString(),
+        proj.id
+      );
 
-      console.log(`✅ Long-Form Video published successfully to YouTube: ${result.videoUrl}`);
+      console.log(`✅ Long-Form Video published successfully to YouTube: ${result.videoUrl} (privacy: ${result.privacyStatus})`);
     } catch (err: any) {
       console.error(`❌ Long-Form Video upload failed for project ${proj.id}:`, err.message);
-      db.prepare(`
+      await db.run(`
         UPDATE longform_projects
         SET schedule_status = 'failed',
             error_message = ?,
             updated_at = ?
         WHERE id = ?
-      `).run(`Upload failed: ${err.message}`, new Date().toISOString(), proj.id);
+      `, `Upload failed: ${err.message}`, new Date().toISOString(), proj.id);
     } finally {
       for (const f of tempFiles) {
         try { fs.unlinkSync(f); } catch {}

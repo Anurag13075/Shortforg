@@ -1,0 +1,679 @@
+import axios from 'axios';
+import fs from 'fs';
+import path from 'path';
+import Groq from 'groq-sdk';
+import { v4 as uuidv4 } from 'uuid';
+import { CONFIG } from '../config.js';
+import { db, ScriptProjectRecord } from '../db/index.js';
+import { ensureYtDlpBinary, getYtDlpEnv } from './downloader.js';
+import { transcribeAudio } from './transcriber.js';
+import { spawn } from 'child_process';
+
+export interface IdeaCandidate {
+  id: string;
+  question: string;
+  stance: string;
+  whyTinyChannelWins: string;
+}
+
+export interface FactItem {
+  id: string;
+  claim: string;
+  sourceUrl: string;
+  quote?: string;
+}
+
+export interface ScriptBeat {
+  id: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  text: string;
+  visual: {
+    type: 'stat_card' | 'timeline' | 'comparison' | 'location_card' | 'list_reveal' | 'quote_card' | 'chapter_title' | 'pexels_video' | 'ai_still' | 'user_asset' | 'game_clip';
+    query?: string;
+    prompt?: string;
+    onScreenText?: string;
+    assetPath?: string;
+    startSec?: number;
+    endSec?: number;
+  };
+  emphasisWords: string[];
+  factIds: string[];
+  myTakeUsed?: boolean;
+  flaggedUnverified?: boolean;
+  startSec?: number;
+  endSec?: number;
+}
+
+export interface StyleSeed {
+  theme: 'vice_neon' | 'noir_gold' | 'crimson_intel' | 'emerald_tactical';
+  layoutSet: string[];
+  transitionSet: Array<'hard' | 'whip' | 'slide'>;
+  hookType: 'paradox' | 'consequence' | 'number_shock' | 'myth_bust';
+  chapterCountTarget: number;
+}
+
+const BANNED_PHRASES = [
+  'in this video',
+  'welcome back',
+  "let's dive in",
+  'lets dive in',
+  'game-changer',
+  'game changer',
+  'without further ado',
+  'smash that like button',
+  'before we begin'
+];
+
+export const THEME_PRESETS: Record<StyleSeed['theme'], { bg: string; accent: string; secondary: string; displayFont: string; bodyFont: string }> = {
+  vice_neon: { bg: '#090910', accent: '#00E5FF', secondary: '#FF2E93', displayFont: 'Anton', bodyFont: 'Inter' },
+  noir_gold: { bg: '#0B0B0D', accent: '#F59E0B', secondary: '#FDE68A', displayFont: 'Anton', bodyFont: 'Inter' },
+  crimson_intel: { bg: '#0D080A', accent: '#F43F5E', secondary: '#FDA4AF', displayFont: 'Anton', bodyFont: 'Inter' },
+  emerald_tactical: { bg: '#070E0B', accent: '#10B981', secondary: '#6EE7B7', displayFont: 'Anton', bodyFont: 'Inter' }
+};
+
+export function computeStructureSignature(seed: StyleSeed, beats: ScriptBeat[]): string {
+  const chapters = new Set(beats.map((b) => b.chapterIndex)).size;
+  const counts: Record<string, number> = {};
+  for (const b of beats) {
+    counts[b.visual.type] = (counts[b.visual.type] || 0) + 1;
+  }
+  const total = Math.max(1, beats.length);
+  const mix = Object.keys(counts)
+    .sort()
+    .map((k) => `${k}:${Math.round((counts[k] / total) * 10)}`)
+    .join(',');
+  return `${chapters}|${seed.hookType}|${seed.transitionSet.join('-')}|${mix}`;
+}
+
+export function scoreStructureSimilarity(sigA: string, sigB: string): number {
+  if (!sigA || !sigB) return 0;
+  const [chA, hookA, trA, mixA] = sigA.split('|');
+  const [chB, hookB, trB, mixB] = sigB.split('|');
+  let score = 0;
+  if (chA === chB) score += 0.25;
+  if (hookA === hookB) score += 0.25;
+  if (trA === trB) score += 0.2;
+
+  const mapA = new Map((mixA || '').split(',').filter(Boolean).map((p) => p.split(':') as [string, string]));
+  const mapB = new Map((mixB || '').split(',').filter(Boolean).map((p) => p.split(':') as [string, string]));
+  const keys = new Set([...mapA.keys(), ...mapB.keys()]);
+  let overlap = 0;
+  for (const k of keys) {
+    const a = Number(mapA.get(k) || 0);
+    const b = Number(mapB.get(k) || 0);
+    overlap += Math.min(a, b);
+  }
+  score += Math.min(0.3, (overlap / 10) * 0.3);
+  return Number(score.toFixed(2));
+}
+
+export class ScriptStudioService {
+  private static async callLLM(systemPrompt: string, userPrompt: string, useLongformModel = false, jsonMode = true): Promise<string> {
+    const groqKey = CONFIG.GROQ_API_KEY;
+    const anthropicKey = (process.env.ANTHROPIC_API_KEY || '').trim();
+    const longformModel = (process.env.LONGFORM_MODEL || '').trim();
+
+    if (useLongformModel && anthropicKey && longformModel.startsWith('claude')) {
+      const res = await axios.post(
+        'https://api.anthropic.com/v1/messages',
+        {
+          model: longformModel,
+          max_tokens: 4096,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: userPrompt }]
+        },
+        {
+          headers: {
+            'x-api-key': anthropicKey,
+            'anthropic-version': '2023-06-01',
+            'content-type': 'application/json'
+          },
+          timeout: 60000
+        }
+      );
+      const text = res.data?.content?.[0]?.text;
+      if (text) return text;
+    }
+
+    if (!groqKey) {
+      throw new Error('GROQ_API_KEY is missing in environment variables.');
+    }
+
+    const groq = new Groq({ apiKey: groqKey });
+    const fastModel = (process.env.FAST_MODEL || 'openai/gpt-oss-120b').trim();
+    const models = useLongformModel
+      ? [longformModel || 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'].filter(Boolean)
+      : [fastModel, 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+
+    let lastErr: any;
+    for (const model of models) {
+      try {
+        const completion = await groq.chat.completions.create({
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+          ],
+          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+          max_tokens: 4096,
+          temperature: 0.4
+        });
+        const content = completion?.choices?.[0]?.message?.content;
+        if (content) return content;
+      } catch (err: any) {
+        lastErr = err;
+      }
+    }
+    throw new Error(`LLM call failed: ${lastErr?.message || 'All candidate models failed'}`);
+  }
+
+  private static async fetchYouTubeAutocomplete(topic: string): Promise<string[]> {
+    try {
+      const res = await axios.get('https://suggestqueries.google.com/complete/search', {
+        params: { client: 'youtube', ds: 'yt', q: topic },
+        timeout: 4000
+      });
+      const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+      const jsonMatch = text.match(/\[.*\]/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        if (Array.isArray(parsed[1])) {
+          return parsed[1].map((item: any) => (Array.isArray(item) ? String(item[0]) : String(item))).slice(0, 10);
+        }
+      }
+    } catch {}
+    return [];
+  }
+
+  /**
+   * Stage A: Generate 10 search-first question-driven video candidates
+   */
+  static async generateIdeas(topic: string): Promise<{ project: ScriptProjectRecord; candidates: IdeaCandidate[]; autocomplete: string[] }> {
+    const cleanTopic = topic.trim();
+    if (!cleanTopic) throw new Error('Topic is required');
+
+    const autocomplete = await this.fetchYouTubeAutocomplete(cleanTopic);
+    const systemPrompt = `You are a YouTube Search-First Strategist for a brand-new 18-subscriber GTA 6 commentary channel.
+A tiny channel gets almost ZERO home-feed distribution, so every video MUST target specific questions real players search for.
+NEVER pitch generic news rewrites ("GTA 6 Trailer Breakdown").
+Generate 10 candidate video concepts phrased as specific searchable questions.
+Return STRICT JSON ONLY:
+{
+  "candidates": [
+    {
+      "id": "c1",
+      "question": "Specific searchable question under 65 chars?",
+      "stance": "Clear, opinionated commentary angle",
+      "whyTinyChannelWins": "Why big channels miss this or why search intent favors a specific deep dive"
+    }
+  ]
+}`;
+
+    const userPrompt = `Topic: "${cleanTopic}"
+YouTube Autocomplete Suggestions (if available): ${autocomplete.length ? autocomplete.join(' | ') : 'None'}
+Generate 10 distinct, high-intent candidates.`;
+
+    const raw = await this.callLLM(systemPrompt, userPrompt, false, true);
+    const parsed = JSON.parse(raw);
+    const candidates: IdeaCandidate[] = (parsed.candidates || []).slice(0, 10).map((c: any, idx: number) => ({
+      id: String(c.id || `c${idx + 1}`),
+      question: String(c.question || '').trim(),
+      stance: String(c.stance || '').trim(),
+      whyTinyChannelWins: String(c.whyTinyChannelWins || '').trim()
+    }));
+
+    if (candidates.length === 0) throw new Error('Failed to generate candidate video angles.');
+
+    const themes: StyleSeed['theme'][] = ['vice_neon', 'noir_gold', 'crimson_intel', 'emerald_tactical'];
+    const hooks: StyleSeed['hookType'][] = ['paradox', 'consequence', 'number_shock', 'myth_bust'];
+    const styleSeed: StyleSeed = {
+      theme: themes[Math.floor(Math.random() * themes.length)],
+      layoutSet: ['stat_card', 'timeline', 'comparison', 'location_card', 'list_reveal', 'quote_card'],
+      transitionSet: Math.random() > 0.5 ? ['hard', 'whip', 'hard'] : ['hard', 'slide', 'whip'],
+      hookType: hooks[Math.floor(Math.random() * hooks.length)],
+      chapterCountTarget: Math.random() > 0.5 ? 6 : 5
+    };
+
+    const id = uuidv4();
+    const now = new Date().toISOString();
+    await db.run(
+      `INSERT INTO script_projects (id, topic, candidates_json, style_seed, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'idea', ?, ?)`,
+      id, cleanTopic, JSON.stringify(candidates), JSON.stringify(styleSeed), now, now
+    );
+
+    const project = (await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', id))!;
+    return { project, candidates, autocomplete };
+  }
+
+  /**
+   * Stage B: Research-only ingestion (articles, notes, YouTube audio-only transcript -> facts.json).
+   * NEVER downloads or stores foreign creators' video files.
+   */
+  static async runResearch(projectId: string, urls: string[], pastedNotes: string): Promise<{ facts: FactItem[]; project: ScriptProjectRecord }> {
+    const project = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId);
+    if (!project) throw new Error('Script project not found');
+
+    const gatheredSources: Array<{ sourceUrl: string; text: string }> = [];
+    if (pastedNotes.trim()) {
+      gatheredSources.push({ sourceUrl: 'user_notes', text: pastedNotes.trim().slice(0, 12000) });
+    }
+
+    const tmpDir = path.join(CONFIG.STORAGE_DIR, `research_${projectId}`);
+    if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+
+    try {
+      for (const rawUrl of urls) {
+        const url = rawUrl.trim();
+        if (!url) continue;
+
+        const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
+        if (isYouTube) {
+          // Download AUDIO ONLY, transcribe with Groq Whisper, then delete audio immediately (no video file kept!)
+          try {
+            const cmd = await ensureYtDlpBinary();
+            const env = getYtDlpEnv();
+            const audioOut = path.join(tmpDir, `yt_audio_${Date.now()}.mp3`);
+            const cookiePath = path.join(CONFIG.STORAGE_DIR, 'cookies.txt');
+            const cookieArgs = fs.existsSync(cookiePath) ? ['--cookies', cookiePath] : [];
+
+            await new Promise<void>((resolve, reject) => {
+              const child = spawn(cmd, [
+                ...cookieArgs,
+                '--extract-audio',
+                '--audio-format', 'mp3',
+                '--audio-quality', '5',
+                '-o', audioOut,
+                url
+              ], { env });
+              const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('Audio fetch timed out')); }, 60000);
+              child.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`yt-dlp audio exit ${code}`)); });
+              child.on('error', reject);
+            });
+
+            if (fs.existsSync(audioOut)) {
+              const tr = await transcribeAudio(audioOut);
+              try { fs.unlinkSync(audioOut); } catch {}
+              gatheredSources.push({ sourceUrl: url, text: tr.text.slice(0, 14000) });
+            }
+          } catch (err: any) {
+            throw new Error(`Failed to extract research transcript from ${url}: ${err.message}`);
+          }
+        } else {
+          const page = await axios.get(url, { timeout: 12000, headers: { 'User-Agent': 'Mozilla/5.0' } });
+          const stripped = String(page.data || '')
+            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 12000);
+          if (stripped.length > 50) {
+            gatheredSources.push({ sourceUrl: url, text: stripped });
+          }
+        }
+      }
+    } finally {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    }
+
+    if (gatheredSources.length === 0) {
+      throw new Error('Provide at least one article URL, YouTube link, or pasted research notes.');
+    }
+
+    const systemPrompt = `Extract concrete, verifiable facts from these research inputs.
+Rules:
+- Paraphrase every statement clearly.
+- Any direct quote MUST be 15 words or fewer.
+- Return STRICT JSON:
+{
+  "facts": [
+    { "id": "F1", "claim": "Paraphrased factual statement", "sourceUrl": "exact source URL", "quote": "optional <=15 word quote" }
+  ]
+}`;
+
+    const userPrompt = `Angle: ${project.selected_angle || project.topic}\n\nSources:\n${gatheredSources.map((s) => `SOURCE (${s.sourceUrl}):\n${s.text}`).join('\n\n')}`;
+    const raw = await this.callLLM(systemPrompt, userPrompt, false, true);
+    const parsed = JSON.parse(raw);
+
+    const facts: FactItem[] = (parsed.facts || []).map((f: any, idx: number) => {
+      const quoteWords = String(f.quote || '').trim().split(/\s+/).filter(Boolean).slice(0, 15).join(' ');
+      return {
+        id: String(f.id || `F${idx + 1}`),
+        claim: String(f.claim || '').trim(),
+        sourceUrl: String(f.sourceUrl || gatheredSources[0].sourceUrl),
+        ...(quoteWords ? { quote: quoteWords } : {})
+      };
+    });
+
+    if (facts.length === 0) throw new Error('No usable facts extracted from research sources.');
+
+    const workDir = path.join(CONFIG.STORAGE_DIR, `script_${projectId}`);
+    if (!fs.existsSync(workDir)) fs.mkdirSync(workDir, { recursive: true });
+    fs.writeFileSync(path.join(workDir, 'facts.json'), JSON.stringify(facts, null, 2), 'utf-8');
+
+    await db.run(
+      "UPDATE script_projects SET facts_json = ?, status = 'research', updated_at = ? WHERE id = ?",
+      JSON.stringify(facts), new Date().toISOString(), projectId
+    );
+
+    const updated = (await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId))!;
+    return { facts, project: updated };
+  }
+
+  /**
+   * Stage D: Generate 5-7 chapter outline (strongest moment at ~2/3, re-hooks every 2-3 min, open loops)
+   */
+  static async generateOutline(projectId: string): Promise<{ outline: any; project: ScriptProjectRecord }> {
+    const project = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId);
+    if (!project) throw new Error('Script project not found');
+
+    const facts: FactItem[] = JSON.parse(project.facts_json || '[]');
+    const myTakes: string[] = JSON.parse(project.my_takes_json || '[]');
+    const seed: StyleSeed = JSON.parse(project.style_seed || '{}');
+    if (myTakes.length < 2) throw new Error('Add 2 to 4 personal My Take opinions before generating the outline.');
+
+    const lessons = await db.all<{ pattern: string; lesson: string }>('SELECT pattern, lesson FROM learn_lessons ORDER BY created_at DESC LIMIT 8');
+
+    const systemPrompt = `You are an elite YouTube Documentary Outliner.
+Rules:
+- Hook + ${seed.chapterCountTarget || 6} chapters (between 5 and 7).
+- NO greeting, NO logo, NO self-introduction before the first payoff.
+- Each chapter answers ONE specific question and ends on an OPEN LOOP into the next chapter.
+- Place the single strongest revelation ~2/3 of the way through (e.g. Chapter 4 or 5).
+- Include a re-hook every 2-3 minutes.
+- End with a short outro teasing the next video.
+- NEVER present the narrator as a human expert giving health, legal, financial, or political advice.
+${lessons.length ? `\nPAST RETENTION LESSONS TO APPLY:\n${lessons.map((l) => `- ${l.pattern}: ${l.lesson}`).join('\n')}` : ''}
+
+Return STRICT JSON:
+{
+  "chapters": [
+    {
+      "index": 1,
+      "title": "Chapter title",
+      "questionAnswered": "Question this chapter answers",
+      "openLoopOut": "Unanswered curiosity bridge to next chapter",
+      "reHook": "Optional 2-3 min re-hook line",
+      "factIds": ["F1", "F2"],
+      "myTakeIndex": 0
+    }
+  ],
+  "outroTease": "Short teaser for the next video"
+}`;
+
+    const userPrompt = `Angle: ${project.selected_angle || project.topic}
+My Takes (must weave in first person):
+${myTakes.map((t, i) => `[Take ${i}] ${t}`).join('\n')}
+Facts:
+${facts.map((f) => `[${f.id}] ${f.claim}`).join('\n')}`;
+
+    const raw = await this.callLLM(systemPrompt, userPrompt, false, true);
+    const outline = JSON.parse(raw);
+
+    await db.run(
+      "UPDATE script_projects SET outline_json = ?, status = 'outline', updated_at = ? WHERE id = ?",
+      JSON.stringify(outline), new Date().toISOString(), projectId
+    );
+    const updated = (await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId))!;
+    return { outline, project: updated };
+  }
+
+  /**
+   * Stage E: Generate per-chapter beats (1,300-1,600 words total), write Hook LAST, fact-check & similarity-check
+   */
+  static async generateScript(projectId: string): Promise<{
+    beats: ScriptBeat[];
+    wordCount: number;
+    myTakeCount: number;
+    flaggedCount: number;
+    similarityWarning: string | null;
+    project: ScriptProjectRecord;
+  }> {
+    const project = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId);
+    if (!project) throw new Error('Script project not found');
+
+    const facts: FactItem[] = JSON.parse(project.facts_json || '[]');
+    const myTakes: string[] = JSON.parse(project.my_takes_json || '[]');
+    const outline = JSON.parse(project.outline_json || '{}');
+    const seed: StyleSeed = JSON.parse(project.style_seed || '{}');
+    const chapters: any[] = outline.chapters || [];
+    if (chapters.length === 0) throw new Error('Generate the outline first.');
+
+    const allBeats: ScriptBeat[] = [];
+    const allowedVisualTypes = ['stat_card', 'timeline', 'comparison', 'location_card', 'list_reveal', 'quote_card', 'chapter_title', 'pexels_video', 'ai_still'];
+
+    // Generate each chapter individually (respecting Groq token limits & high quality)
+    for (const ch of chapters) {
+      const systemPrompt = `Write spoken YouTube commentary beats for Chapter ${ch.index}: "${ch.title}".
+Rules:
+- 200 to 250 words for this chapter (targeting 1,300-1,600 words across all chapters).
+- Spoken English, short punchy sentences, contractions, concrete numbers, causal turns using "but" and "therefore" instead of "and then".
+- BANNED PHRASES (NEVER USE): ${BANNED_PHRASES.join(', ')}.
+- NEVER claim to be a human expert giving health, legal, financial, or political advice.
+- Weave in the assigned "My Take" in first person ("I think...", "Here is my take...") if provided.
+- Every factual sentence MUST reference its matching factIds (e.g. ["F1"]).
+- Break into beats of 2.5 to 6 seconds each (~8-18 words per beat).
+- Allowed visual types: ${allowedVisualTypes.join(', ')}. At least 40% must be motion/graphics (stat_card, timeline, comparison, location_card, list_reveal, quote_card, chapter_title, pexels_video).
+
+Return STRICT JSON:
+{
+  "beats": [
+    {
+      "text": "Spoken line for this beat.",
+      "visual": { "type": "stat_card", "query": "short search query for pexels if pexels_video", "onScreenText": "SHORT CALLOUT" },
+      "emphasisWords": ["ONE", "WORD"],
+      "factIds": ["F1"],
+      "myTakeUsed": false
+    }
+  ]
+}`;
+
+      const assignedTake = ch.myTakeIndex !== undefined && myTakes[ch.myTakeIndex] ? myTakes[ch.myTakeIndex] : '';
+      const userPrompt = `Angle: ${project.selected_angle || project.topic}
+Question to answer: ${ch.questionAnswered}
+Open loop at end: ${ch.openLoopOut}
+${assignedTake ? `Creator's My Take to weave in first person: "${assignedTake}"` : ''}
+Facts:
+${facts.map((f) => `[${f.id}] ${f.claim}`).join('\n')}`;
+
+      const raw = await this.callLLM(systemPrompt, userPrompt, true, true);
+      const parsed = JSON.parse(raw);
+      for (const b of parsed.beats || []) {
+        let txt = String(b.text || '').trim();
+        for (const banned of BANNED_PHRASES) {
+          txt = txt.replace(new RegExp(banned, 'gi'), '').replace(/\s{2,}/g, ' ').trim();
+        }
+        if (!txt) continue;
+        const factIds = Array.isArray(b.factIds) ? b.factIds.map(String) : [];
+        allBeats.push({
+          id: uuidv4(),
+          chapterIndex: Number(ch.index),
+          chapterTitle: String(ch.title),
+          text: txt,
+          visual: {
+            type: allowedVisualTypes.includes(b.visual?.type) ? b.visual.type : 'pexels_video',
+            query: b.visual?.query ? String(b.visual.query) : project.topic,
+            prompt: b.visual?.prompt ? String(b.visual.prompt) : undefined,
+            onScreenText: b.visual?.onScreenText ? String(b.visual.onScreenText) : undefined
+          },
+          emphasisWords: Array.isArray(b.emphasisWords) ? b.emphasisWords.map(String) : [],
+          factIds,
+          myTakeUsed: Boolean(b.myTakeUsed),
+          flaggedUnverified: factIds.length === 0 && /\d{2,}|rockstar|billion|million|percent|leak|confirmed/i.test(txt)
+        });
+      }
+    }
+
+    // Write the 0-30s Hook LAST so it promises only what the chapters actually deliver
+    const hookRaw = await this.callLLM(
+      `Write the 0-30s Cold-Open Hook for this completed script.
+Structure:
+- Beat 1 (0-10s): Prove the title with ONE concrete example from the script.
+- Beat 2 (10-20s): Say why it matters to the player.
+- Beat 3 (20-30s): One-line roadmap.
+NO greeting, NO logo, NO banned phrases.
+Return STRICT JSON: { "beats": [{ "text": "...", "visual": { "type": "chapter_title", "onScreenText": "..." }, "emphasisWords": ["..."], "factIds": ["F1"] }] }`,
+      `Angle: ${project.selected_angle || project.topic}\nKey takeaways delivered:\n${chapters.map((c) => `- ${c.title}: ${c.questionAnswered}`).join('\n')}`,
+      true,
+      true
+    );
+    const hookParsed = JSON.parse(hookRaw);
+    const hookBeats: ScriptBeat[] = (hookParsed.beats || []).map((b: any) => ({
+      id: uuidv4(),
+      chapterIndex: 0,
+      chapterTitle: 'Cold-Open Hook',
+      text: String(b.text || '').trim(),
+      visual: {
+        type: allowedVisualTypes.includes(b.visual?.type) ? b.visual.type : 'chapter_title',
+        query: b.visual?.query || project.topic,
+        onScreenText: b.visual?.onScreenText || 'THE REAL TRUTH'
+      },
+      emphasisWords: Array.isArray(b.emphasisWords) ? b.emphasisWords.map(String) : [],
+      factIds: Array.isArray(b.factIds) ? b.factIds.map(String) : [],
+      myTakeUsed: false,
+      flaggedUnverified: false
+    }));
+
+    const finalBeats = [...hookBeats, ...allBeats];
+    const wordCount = finalBeats.reduce((acc, b) => acc + b.text.split(/\s+/).filter(Boolean).length, 0);
+    const myTakeCount = finalBeats.filter((b) => b.myTakeUsed).length;
+    const flaggedCount = finalBeats.filter((b) => b.flaggedUnverified).length;
+
+    const structureSignature = computeStructureSignature(seed, finalBeats);
+    const recent = await db.all<{ id: string; title: string | null; structure_signature: string | null }>(
+      'SELECT id, title, structure_signature FROM script_projects WHERE id != ? AND structure_signature IS NOT NULL ORDER BY created_at DESC LIMIT 5',
+      projectId
+    );
+    let similarityWarning: string | null = null;
+    for (const r of recent) {
+      const sim = scoreStructureSimilarity(structureSignature, r.structure_signature || '');
+      if (sim >= 0.8) {
+        similarityWarning = `Structure is ${Math.round(sim * 100)}% similar to recent project "${r.title || r.id}". Consider varying hook/transitions.`;
+        break;
+      }
+    }
+
+    await db.run(
+      "UPDATE script_projects SET beats_json = ?, structure_signature = ?, status = 'script', updated_at = ? WHERE id = ?",
+      JSON.stringify(finalBeats), structureSignature, new Date().toISOString(), projectId
+    );
+
+    const updated = (await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId))!;
+    return { beats: finalBeats, wordCount, myTakeCount, flaggedCount, similarityWarning, project: updated };
+  }
+
+  /**
+   * Stage M: Packaging (5 honest titles <=60 chars, 3 distinct thumbnail concepts, description with credits)
+   */
+  static async generatePackaging(projectId: string, musicCredits: string[] = [], pexelsCredits: string[] = []): Promise<any> {
+    const project = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId);
+    if (!project) throw new Error('Script project not found');
+
+    const beats: ScriptBeat[] = JSON.parse(project.beats_json || '[]');
+    const facts: FactItem[] = JSON.parse(project.facts_json || '[]');
+
+    const raw = await this.callLLM(
+      `Generate YouTube packaging strictly grounded in the script.
+Return STRICT JSON:
+{
+  "titles": ["5 honest titles <= 60 chars each, meaningfully different angles"],
+  "thumbnailConcepts": [
+    { "headline": "1-3 WORDS MAX", "sublabel": "SHORT BADGE", "accent": "#00E5FF", "conceptNote": "distinct visual angle" },
+    { "headline": "1-3 WORDS MAX", "sublabel": "SHORT BADGE", "accent": "#F59E0B", "conceptNote": "distinct visual angle" },
+    { "headline": "1-3 WORDS MAX", "sublabel": "SHORT BADGE", "accent": "#F43F5E", "conceptNote": "distinct visual angle" }
+  ],
+  "tags": ["tag1", "tag2", "tag3"],
+  "pinnedComment": "Engaging question to spark comments"
+}`,
+      `Angle: ${project.selected_angle || project.topic}\nScript summary:\n${beats.slice(0, 12).map((b) => b.text).join(' ')}`,
+      false,
+      true
+    );
+
+    const pkg = JSON.parse(raw);
+    const titles: string[] = (pkg.titles || []).slice(0, 5).map((t: any) => String(t).slice(0, 60));
+
+    // Chapter timestamps from beat startSec
+    const seenChapters = new Set<number>();
+    const timestampLines: string[] = [];
+    for (const b of beats) {
+      if (!seenChapters.has(b.chapterIndex)) {
+        seenChapters.add(b.chapterIndex);
+        const s = Math.max(0, Math.floor(b.startSec || 0));
+        const stamp = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+        timestampLines.push(`${stamp} - ${b.chapterTitle}`);
+      }
+    }
+
+    const sourceList = [...new Set(facts.map((f) => f.sourceUrl).filter((u) => u && u !== 'user_notes'))];
+    const descriptionParts = [
+      titles[0] || project.topic,
+      '',
+      'TIMESTAMPS:',
+      ...timestampLines,
+      ...(sourceList.length ? ['', 'SOURCES:', ...sourceList] : []),
+      ...(pexelsCredits.length ? ['', 'STOCK VIDEO CREDITS (Pexels):', ...pexelsCredits] : []),
+      ...(musicCredits.length ? ['', 'MUSIC CREDITS (YouTube Audio Library):', ...musicCredits] : [])
+    ];
+    const description = descriptionParts.join('\n');
+
+    await db.run(
+      'UPDATE script_projects SET title = COALESCE(title, ?), description = ?, tags_json = ?, pinned_comment = ?, thumbnail_variants_json = ?, updated_at = ? WHERE id = ?',
+      titles[0] || project.topic,
+      description,
+      JSON.stringify(pkg.tags || []),
+      pkg.pinnedComment || '',
+      JSON.stringify(pkg.thumbnailConcepts || []),
+      new Date().toISOString(),
+      projectId
+    );
+
+    return {
+      titles,
+      thumbnailConcepts: pkg.thumbnailConcepts || [],
+      description,
+      tags: pkg.tags || [],
+      pinnedComment: pkg.pinnedComment || ''
+    };
+  }
+
+  /**
+   * Stage N: Learn Loop — map retention drop timestamp to a script beat & store lesson in DB + lessons.json
+   */
+  static async recordRetentionLesson(projectId: string, dropTimestamp: number, notes: string = ''): Promise<any> {
+    const project = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId);
+    if (!project) throw new Error('Script project not found');
+
+    const beats: ScriptBeat[] = JSON.parse(project.beats_json || '[]');
+    let beatIdx = beats.findIndex((b) => (b.startSec || 0) <= dropTimestamp && (b.endSec || 0) >= dropTimestamp);
+    if (beatIdx < 0) {
+      beatIdx = Math.min(beats.length - 1, Math.floor((dropTimestamp / 600) * beats.length));
+    }
+    const targetBeat = beats[beatIdx];
+
+    const raw = await this.callLLM(
+      `Analyze why viewers dropped off at this script beat and write a concise actionable writing rule.
+Return STRICT JSON: { "pattern": "short pattern name", "lesson": "specific rewrite rule for future scripts" }`,
+      `Drop at ${dropTimestamp}s. Beat text: "${targetBeat?.text || 'N/A'}" (visual: ${targetBeat?.visual?.type || 'unknown'}). Creator notes: ${notes}`,
+      false,
+      true
+    );
+    const parsed = JSON.parse(raw);
+
+    const id = uuidv4();
+    const now = new Date().toISOString();
+    await db.run(
+      `INSERT INTO learn_lessons (id, project_id, project_type, drop_timestamp, beat_index, pattern, lesson, metrics_json, created_at)
+       VALUES (?, ?, 'script_studio', ?, ?, ?, ?, ?, ?)`,
+      id, projectId, dropTimestamp, beatIdx, String(parsed.pattern || 'Pacing Drop'), String(parsed.lesson || ''), JSON.stringify({ notes }), now
+    );
+
+    const allLessons = await db.all('SELECT * FROM learn_lessons ORDER BY created_at DESC LIMIT 50');
+    const lessonsFile = path.join(CONFIG.DATA_DIR, 'lessons.json');
+    fs.writeFileSync(lessonsFile, JSON.stringify(allLessons, null, 2), 'utf-8');
+
+    return { id, dropTimestamp, beatIndex: beatIdx, beatText: targetBeat?.text || '', pattern: parsed.pattern, lesson: parsed.lesson };
+  }
+}

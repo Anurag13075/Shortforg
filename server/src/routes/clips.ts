@@ -13,7 +13,7 @@ export const clipsRouter = Router();
 /**
  * GET /api/clips - List all clips across projects with optional filters (?status=approved&project_id=...)
  */
-clipsRouter.get('/', (req: Request, res: Response) => {
+clipsRouter.get('/', async (req: Request, res: Response) => {
   try {
     const { status, project_id } = req.query;
     let query = `
@@ -40,7 +40,7 @@ clipsRouter.get('/', (req: Request, res: Response) => {
 
     query += ' ORDER BY c.virality_score DESC, c.created_at DESC ';
 
-    const clips = db.prepare(query).all(...params);
+    const clips = await db.all(query, ...params);
     res.json({ success: true, data: clips });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -50,14 +50,14 @@ clipsRouter.get('/', (req: Request, res: Response) => {
 /**
  * GET /api/clips/:id - Get clip details
  */
-clipsRouter.get('/:id', (req: Request, res: Response) => {
+clipsRouter.get('/:id', async (req: Request, res: Response) => {
   try {
-    const clip = db.prepare(`
+    const clip = await db.get<ClipRecord>(`
       SELECT c.*, ch.title as assigned_channel_title, ch.avatar_url as assigned_channel_avatar
       FROM clips c
       LEFT JOIN channels ch ON c.assigned_channel_id = ch.id
       WHERE c.id = ?
-    `).get(req.params.id) as ClipRecord | undefined;
+    `, req.params.id);
     if (!clip) return res.status(404).json({ success: false, error: 'Clip not found' });
     res.json({ success: true, data: clip });
   } catch (err: any) {
@@ -68,7 +68,7 @@ clipsRouter.get('/:id', (req: Request, res: Response) => {
 /**
  * PATCH /api/clips/:id - Update clip metadata, status (approve/reject/draft), crop offset, or assigned channel
  */
-clipsRouter.patch('/:id', (req: Request, res: Response) => {
+clipsRouter.patch('/:id', async (req: Request, res: Response) => {
   const {
     title,
     caption,
@@ -90,7 +90,7 @@ clipsRouter.patch('/:id', (req: Request, res: Response) => {
   const clipId = req.params.id;
 
   try {
-    const clip = db.prepare('SELECT * FROM clips WHERE id = ?').get(clipId) as ClipRecord | undefined;
+    const clip = await db.get<ClipRecord>('SELECT * FROM clips WHERE id = ?', clipId);
     if (!clip) return res.status(404).json({ success: false, error: 'Clip not found' });
 
     const newTitle = title !== undefined ? String(title).trim().substring(0, 100) : clip.title;
@@ -106,36 +106,36 @@ clipsRouter.patch('/:id', (req: Request, res: Response) => {
     const newHookOverlay = hook_overlay !== undefined ? (hook_overlay ? 1 : 0) : (clip.hook_overlay ?? 1);
     const newTitleOptions = title_options !== undefined
       ? (typeof title_options === 'string' ? title_options : JSON.stringify(title_options))
-      : clip.title_options;
+      : (clip as any).title_options;
     const newCaptionOptions = caption_options !== undefined
       ? (typeof caption_options === 'string' ? caption_options : JSON.stringify(caption_options))
       : clip.caption_options;
 
     const newChannelId = assigned_channel_id !== undefined ? assigned_channel_id : clip.assigned_channel_id;
-    const newPreset = caption_preset !== undefined ? String(caption_preset) : (clip.caption_preset || 'hormozi_gold');
-    const newActiveColor = caption_active_color !== undefined ? String(caption_active_color) : (clip.caption_active_color || '#FFE600');
-    const newBaseColor = caption_base_color !== undefined ? String(caption_base_color) : (clip.caption_base_color || '#FFFFFF');
-    const newBurst = words_per_burst !== undefined ? parseInt(String(words_per_burst), 10) : (clip.words_per_burst || 2);
+    const newPreset = caption_preset !== undefined ? String(caption_preset) : ((clip as any).caption_preset || 'hormozi_gold');
+    const newActiveColor = caption_active_color !== undefined ? String(caption_active_color) : ((clip as any).caption_active_color || '#FFE600');
+    const newBaseColor = caption_base_color !== undefined ? String(caption_base_color) : ((clip as any).caption_base_color || '#FFFFFF');
+    const newBurst = words_per_burst !== undefined ? parseInt(String(words_per_burst), 10) : ((clip as any).words_per_burst || 2);
     const now = new Date().toISOString();
 
-    db.prepare(`
+    await db.run(`
       UPDATE clips
       SET title = ?, caption = ?, hashtags = ?, status = ?, crop_offset_x = ?, start_time = ?, end_time = ?,
           layout = ?, hook_overlay = ?, title_options = ?, caption_options = ?, assigned_channel_id = ?,
           caption_preset = ?, caption_active_color = ?, caption_base_color = ?, words_per_burst = ?, updated_at = ?
       WHERE id = ?
-    `).run(
+    `,
       newTitle, newCaption, newHashtags, newStatus, newOffset, newStartTime, newEndTime,
       newLayout, newHookOverlay, newTitleOptions, newCaptionOptions, newChannelId,
       newPreset, newActiveColor, newBaseColor, newBurst, now, clipId
     );
 
-    const updated = db.prepare(`
+    const updated = await db.get<ClipRecord>(`
       SELECT c.*, ch.title as assigned_channel_title, ch.avatar_url as assigned_channel_avatar
       FROM clips c
       LEFT JOIN channels ch ON c.assigned_channel_id = ch.id
       WHERE c.id = ?
-    `).get(clipId) as ClipRecord;
+    `, clipId);
     res.json({ success: true, data: updated });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -145,18 +145,18 @@ clipsRouter.patch('/:id', (req: Request, res: Response) => {
 /**
  * POST /api/clips/:id/schedule - 1-Click schedule a clip to a specific channel
  */
-clipsRouter.post('/:id/schedule', (req: Request, res: Response) => {
-  const { channel_id, scheduled_time } = req.body;
+clipsRouter.post('/:id/schedule', async (req: Request, res: Response) => {
+  const { channel_id, scheduled_time, ai_disclosure } = req.body;
   const clipId = String(req.params.id);
 
   if (!channel_id) {
     return res.status(400).json({ success: false, error: 'channel_id is required' });
   }
 
-  const clip = db.prepare('SELECT * FROM clips WHERE id = ?').get(clipId) as ClipRecord | undefined;
+  const clip = await db.get<ClipRecord>('SELECT * FROM clips WHERE id = ?', clipId);
   if (!clip) return res.status(404).json({ success: false, error: 'Clip not found' });
 
-  const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(channel_id) as ChannelRecord | undefined;
+  const channel = await db.get<ChannelRecord>('SELECT * FROM channels WHERE id = ?', channel_id);
   if (!channel) return res.status(404).json({ success: false, error: 'Channel not found' });
 
   // Default to tomorrow 10:00 AM if no time provided
@@ -171,23 +171,22 @@ clipsRouter.post('/:id/schedule', (req: Request, res: Response) => {
   const queueId = uuidv4();
 
   try {
-    // 1. Mark clip as approved and assign channel
-    db.prepare("UPDATE clips SET status = 'approved', assigned_channel_id = ?, updated_at = ? WHERE id = ?")
-      .run(channel_id, now, clipId);
+    await db.transaction(async (tx) => {
+      await tx.run("UPDATE clips SET status = 'approved', assigned_channel_id = ?, updated_at = ? WHERE id = ?",
+        channel_id, now, clipId);
+      await tx.run(`
+        INSERT INTO schedule_queue (id, clip_id, channel_id, scheduled_time, status, retry_count, ai_disclosure, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'scheduled', 0, ?, ?, ?)
+      `, queueId, clipId, channel_id, targetTime!.toISOString(), ai_disclosure ? 1 : 0, now, now);
+    });
 
-    // 2. Insert into schedule_queue
-    db.prepare(`
-      INSERT INTO schedule_queue (id, clip_id, channel_id, scheduled_time, status, retry_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'scheduled', 0, ?, ?)
-    `).run(queueId, clipId, channel_id, targetTime.toISOString(), now, now);
-
-    const created = db.prepare(`
+    const created = await db.get(`
       SELECT q.*, c.title as clip_title, ch.title as channel_title
       FROM schedule_queue q
       JOIN clips c ON q.clip_id = c.id
       JOIN channels ch ON q.channel_id = ch.id
       WHERE q.id = ?
-    `).get(queueId);
+    `, queueId);
 
     res.status(201).json({ success: true, data: created });
   } catch (err: any) {
@@ -237,7 +236,7 @@ clipsRouter.post('/:id/regenerate-metadata', async (req: Request, res: Response)
   const clipId = String(req.params.id);
 
   try {
-    const clip = db.prepare('SELECT * FROM clips WHERE id = ?').get(clipId) as ClipRecord | undefined;
+    const clip = await db.get<ClipRecord>('SELECT * FROM clips WHERE id = ?', clipId);
     if (!clip) return res.status(404).json({ success: false, error: 'Clip not found' });
 
     // Look for transcript.json in project storage directory
@@ -270,11 +269,11 @@ clipsRouter.post('/:id/regenerate-metadata', async (req: Request, res: Response)
     const newMetadata = await regenerateClipMetadata(transcriptSliceText);
     const now = new Date().toISOString();
 
-    db.prepare(`
+    await db.run(`
       UPDATE clips
       SET title = ?, hook_line = ?, caption = ?, hashtags = ?, title_options = ?, caption_options = ?, updated_at = ?
       WHERE id = ?
-    `).run(
+    `,
       newMetadata.title,
       newMetadata.hook_line,
       newMetadata.caption,
@@ -285,12 +284,12 @@ clipsRouter.post('/:id/regenerate-metadata', async (req: Request, res: Response)
       clipId
     );
 
-    const updated = db.prepare(`
+    const updated = await db.get<ClipRecord>(`
       SELECT c.*, ch.title as assigned_channel_title, ch.avatar_url as assigned_channel_avatar
       FROM clips c
       LEFT JOIN channels ch ON c.assigned_channel_id = ch.id
       WHERE c.id = ?
-    `).get(clipId) as ClipRecord;
+    `, clipId);
 
     res.json({ success: true, data: updated });
   } catch (err: any) {
@@ -303,7 +302,7 @@ clipsRouter.post('/:id/regenerate-metadata', async (req: Request, res: Response)
  */
 clipsRouter.get('/:id/video', async (req: Request, res: Response) => {
   try {
-    const clip = db.prepare('SELECT video_path FROM clips WHERE id = ?').get(req.params.id) as { video_path: string } | undefined;
+    const clip = await db.get<{ video_path: string }>('SELECT video_path FROM clips WHERE id = ?', req.params.id);
     if (!clip || !clip.video_path) {
       return res.status(404).json({ success: false, error: 'Video file not ready or missing' });
     }
@@ -367,7 +366,7 @@ clipsRouter.get('/:id/video', async (req: Request, res: Response) => {
  */
 clipsRouter.get('/:id/thumbnail', async (req: Request, res: Response) => {
   try {
-    const clip = db.prepare('SELECT thumbnail_path FROM clips WHERE id = ?').get(req.params.id) as { thumbnail_path: string } | undefined;
+    const clip = await db.get<{ thumbnail_path: string }>('SELECT thumbnail_path FROM clips WHERE id = ?', req.params.id);
     if (!clip || !clip.thumbnail_path) {
       return res.status(404).send('Thumbnail not found');
     }
@@ -391,10 +390,10 @@ clipsRouter.get('/:id/thumbnail', async (req: Request, res: Response) => {
 /**
  * DELETE /api/clips/:id - Delete a single clip and remove its files
  */
-clipsRouter.delete('/:id', (req: Request, res: Response) => {
+clipsRouter.delete('/:id', async (req: Request, res: Response) => {
   const clipId = String(req.params.id);
   try {
-    const clip = db.prepare('SELECT * FROM clips WHERE id = ?').get(clipId) as ClipRecord | undefined;
+    const clip = await db.get<ClipRecord>('SELECT * FROM clips WHERE id = ?', clipId);
     if (!clip) return res.status(404).json({ success: false, error: 'Clip not found' });
 
     if (clip.video_path && fs.existsSync(clip.video_path)) {
@@ -404,7 +403,7 @@ clipsRouter.delete('/:id', (req: Request, res: Response) => {
       try { fs.unlinkSync(clip.thumbnail_path); } catch {}
     }
 
-    db.prepare('DELETE FROM clips WHERE id = ?').run(clipId);
+    await db.run('DELETE FROM clips WHERE id = ?', clipId);
     res.json({ success: true, message: 'Clip deleted successfully' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -416,7 +415,7 @@ clipsRouter.delete('/:id', (req: Request, res: Response) => {
  */
 clipsRouter.get('/:id/download', async (req: Request, res: Response) => {
   try {
-    const clip = db.prepare('SELECT * FROM clips WHERE id = ?').get(req.params.id) as ClipRecord | undefined;
+    const clip = await db.get<ClipRecord>('SELECT * FROM clips WHERE id = ?', req.params.id);
     if (!clip || !clip.video_path) {
       return res.status(404).json({ success: false, error: 'Video file not available for download' });
     }

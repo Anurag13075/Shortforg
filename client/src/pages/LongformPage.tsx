@@ -577,6 +577,9 @@ Subscribe to VICECLIPS for the fastest, most detailed GTA 6 analysis and news on
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-bold tracking-tight text-white">Long-Form Studio</h1>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 text-amber-300">
+                LEGACY MODE
+              </span>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/[0.1] text-zinc-300">
                 16:9 1080P
               </span>

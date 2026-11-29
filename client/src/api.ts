@@ -551,6 +551,34 @@ export const api = {
   getLongformThumbnailUrl: (id: string) => `/api/longform/${id}/thumbnail`,
   getLongformDownloadUrl: (id: string) => `/api/longform/${id}/download`,
 
+  // Script Studio & Learn Loop
+  getScriptProjects: () => request<any[]>('/api/script-studio'),
+  getScriptProject: (id: string) => request<any>(`/api/script-studio/${id}`),
+  getLearnLessons: () => request<any[]>('/api/script-studio/lessons'),
+  generateScriptIdeas: (topic: string) =>
+    request<any>('/api/script-studio/ideas', { method: 'POST', body: JSON.stringify({ topic }) }),
+  selectScriptAngle: (id: string, angle: string) =>
+    request<any>(`/api/script-studio/${id}/angle`, { method: 'POST', body: JSON.stringify({ angle }) }),
+  runScriptResearch: (id: string, urls: string[], notes: string) =>
+    request<any>(`/api/script-studio/${id}/research`, { method: 'POST', body: JSON.stringify({ urls, notes }) }),
+  saveMyTakes: (id: string, takes: string[]) =>
+    request<any>(`/api/script-studio/${id}/my-take`, { method: 'POST', body: JSON.stringify({ takes }) }),
+  generateScriptOutline: (id: string) =>
+    request<any>(`/api/script-studio/${id}/outline`, { method: 'POST' }),
+  generateScriptBeats: (id: string) =>
+    request<any>(`/api/script-studio/${id}/script`, { method: 'POST' }),
+  saveScriptBeats: (id: string, beats: any[]) =>
+    request<any>(`/api/script-studio/${id}/beats`, { method: 'PATCH', body: JSON.stringify({ beats }) }),
+  approveScript: (id: string) =>
+    request<any>(`/api/script-studio/${id}/approve`, { method: 'POST' }),
+  previewScriptVoice: (id: string, voiceProvider: string, voiceId: string) =>
+    request<any>(`/api/script-studio/${id}/voice-preview`, { method: 'POST', body: JSON.stringify({ voiceProvider, voiceId }) }),
+  startScriptRender: (id: string) =>
+    request<any>(`/api/script-studio/${id}/render`, { method: 'POST' }),
+  getScriptVideoUrl: (id: string) => `/api/script-studio/${id}/video`,
+  recordRetentionLesson: (id: string, dropTimestamp: number, notes: string) =>
+    request<any>(`/api/script-studio/${id}/learn`, { method: 'POST', body: JSON.stringify({ dropTimestamp, notes }) }),
+
   subscribeLongformProgress: (
     projectId: string,
     callback: (data: {

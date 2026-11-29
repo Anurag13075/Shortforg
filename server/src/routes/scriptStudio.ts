@@ -1,0 +1,200 @@
+import { Router, Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { CONFIG } from '../config.js';
+import { db, ScriptProjectRecord } from '../db/index.js';
+import { ScriptStudioService } from '../services/scriptStudio.js';
+import { AudioLibraryService } from '../services/audioLibrary.js';
+import { JobService } from '../services/jobs.js';
+import { ObjectStorageService } from '../services/objectStorage.js';
+
+export const scriptStudioRouter = Router();
+
+scriptStudioRouter.get('/', async (_req: Request, res: Response) => {
+  try {
+    const rows = await db.all<ScriptProjectRecord>('SELECT * FROM script_projects ORDER BY created_at DESC');
+    res.json({ success: true, data: rows });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.get('/lessons', async (_req: Request, res: Response) => {
+  try {
+    const rows = await db.all('SELECT * FROM learn_lessons ORDER BY created_at DESC LIMIT 50');
+    res.json({ success: true, data: rows });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.get('/:id', async (req: Request, res: Response) => {
+  try {
+    const proj = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', req.params.id);
+    if (!proj) return res.status(404).json({ success: false, error: 'Script project not found' });
+    const latestJob = await JobService.getLatestJobForTarget(proj.id);
+    res.json({ success: true, data: { ...proj, latestJob } });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/ideas', async (req: Request, res: Response) => {
+  try {
+    const { topic } = req.body;
+    const result = await ScriptStudioService.generateIdeas(String(topic || ''));
+    res.status(201).json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/:id/angle', async (req: Request, res: Response) => {
+  try {
+    const { angle } = req.body;
+    await db.run('UPDATE script_projects SET selected_angle = ?, updated_at = ? WHERE id = ?', String(angle || ''), new Date().toISOString(), req.params.id);
+    const updated = await db.get('SELECT * FROM script_projects WHERE id = ?', req.params.id);
+    res.json({ success: true, data: updated });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/:id/research', async (req: Request, res: Response) => {
+  try {
+    const { urls, notes } = req.body;
+    const result = await ScriptStudioService.runResearch(String(req.params.id), Array.isArray(urls) ? urls : [], String(notes || ''));
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/:id/my-take', async (req: Request, res: Response) => {
+  try {
+    const { takes } = req.body;
+    const clean = (Array.isArray(takes) ? takes : []).map((t: any) => String(t).trim()).filter(Boolean);
+    if (clean.length < 2 || clean.length > 4) {
+      return res.status(400).json({ success: false, error: 'Please provide 2 to 4 personal My Take opinions.' });
+    }
+    await db.run("UPDATE script_projects SET my_takes_json = ?, status = 'my_take', updated_at = ? WHERE id = ?", JSON.stringify(clean), new Date().toISOString(), req.params.id);
+    const updated = await db.get('SELECT * FROM script_projects WHERE id = ?', req.params.id);
+    res.json({ success: true, data: updated });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/:id/outline', async (req: Request, res: Response) => {
+  try {
+    const result = await ScriptStudioService.generateOutline(String(req.params.id));
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/:id/script', async (req: Request, res: Response) => {
+  try {
+    const result = await ScriptStudioService.generateScript(String(req.params.id));
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.patch('/:id/beats', async (req: Request, res: Response) => {
+  try {
+    const { beats } = req.body;
+    if (!Array.isArray(beats)) return res.status(400).json({ success: false, error: 'beats array required' });
+    await db.run('UPDATE script_projects SET beats_json = ?, updated_at = ? WHERE id = ?', JSON.stringify(beats), new Date().toISOString(), req.params.id);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/:id/approve', async (req: Request, res: Response) => {
+  try {
+    const proj = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', req.params.id);
+    if (!proj) return res.status(404).json({ success: false, error: 'Project not found' });
+    const beats = JSON.parse(proj.beats_json || '[]');
+    const myTakeCount = beats.filter((b: any) => b.myTakeUsed).length;
+    if (myTakeCount < 3) {
+      return res.status(400).json({ success: false, error: `Originality gate failed: script uses ${myTakeCount} My Take beats (minimum 3 required). Mark or add My Take beats before approving.` });
+    }
+    const now = new Date().toISOString();
+    await db.run("UPDATE script_projects SET status = 'approved', approved_at = ?, updated_at = ? WHERE id = ?", now, now, proj.id);
+    const updated = await db.get('SELECT * FROM script_projects WHERE id = ?', proj.id);
+    res.json({ success: true, data: updated });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/:id/voice-preview', async (req: Request, res: Response) => {
+  try {
+    const proj = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', req.params.id);
+    if (!proj) return res.status(404).json({ success: false, error: 'Project not found' });
+    const { voiceProvider, voiceId } = req.body;
+    const beats = JSON.parse(proj.beats_json || '[]');
+    const preview = await AudioLibraryService.generateVoiceoverAndAlign({
+      projectId: proj.id,
+      beats,
+      voiceProvider: voiceProvider || (proj.voice_provider as any) || 'edge_tts',
+      voiceId: voiceId || proj.voice_id || 'en-US-AndrewMultilingualNeural',
+      previewOnly: true
+    });
+    await db.run('UPDATE script_projects SET voice_provider = ?, voice_id = ?, updated_at = ? WHERE id = ?',
+      voiceProvider || proj.voice_provider, voiceId || proj.voice_id, new Date().toISOString(), proj.id);
+    res.json({ success: true, data: { duration: preview.duration, isDraftVoice: preview.isDraftVoice, audioUrl: `/api/script-studio/${proj.id}/voice-preview-audio` } });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.get('/:id/voice-preview-audio', (req: Request, res: Response) => {
+  const file = path.join(CONFIG.STORAGE_DIR, `script_${req.params.id}`, 'voice_preview.mp3');
+  if (!fs.existsSync(file)) return res.status(404).send('Preview not found');
+  res.setHeader('Content-Type', 'audio/mpeg');
+  fs.createReadStream(file).pipe(res);
+});
+
+scriptStudioRouter.post('/:id/render', async (req: Request, res: Response) => {
+  try {
+    const proj = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', req.params.id);
+    if (!proj) return res.status(404).json({ success: false, error: 'Project not found' });
+    if (!proj.approved_at) return res.status(400).json({ success: false, error: 'Script must be approved before rendering.' });
+
+    const job = await JobService.enqueue('script_render', { scriptProjectId: proj.id }, 'queued');
+    res.status(202).json({ success: true, data: job });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.get('/:id/video', async (req: Request, res: Response) => {
+  try {
+    const proj = await db.get<ScriptProjectRecord>('SELECT video_path FROM script_projects WHERE id = ?', req.params.id);
+    if (!proj || !proj.video_path) return res.status(404).json({ success: false, error: 'Video not ready' });
+    if (ObjectStorageService.isS3Uri(proj.video_path)) {
+      await ObjectStorageService.streamVideoToResponse(proj.video_path, req, res);
+      return;
+    }
+    const full = path.isAbsolute(proj.video_path) ? proj.video_path : path.join(CONFIG.STORAGE_DIR, proj.video_path);
+    if (!fs.existsSync(full)) return res.status(404).json({ success: false, error: 'Video file missing' });
+    res.sendFile(full);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/:id/learn', async (req: Request, res: Response) => {
+  try {
+    const { dropTimestamp, notes } = req.body;
+    const lesson = await ScriptStudioService.recordRetentionLesson(String(req.params.id), Number(dropTimestamp) || 0, String(notes || ''));
+    res.json({ success: true, data: lesson });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});

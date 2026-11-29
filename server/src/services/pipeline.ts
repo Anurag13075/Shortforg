@@ -116,11 +116,11 @@ export class PipelineService {
   ) {
     const now = new Date().toISOString();
     try {
-      db.prepare(`
+      db.run(`
         UPDATE projects
         SET status = ?, progress = ?, stage_message = ?, error_message = ?, updated_at = ?
         WHERE id = ?
-      `).run(status, Math.round(progress), stageMessage, errorMessage, now, projectId);
+      `, status, Math.round(progress), stageMessage, errorMessage, now, projectId).catch(() => {});
     } catch (e: any) {
       console.error('Failed to update project progress in DB:', e.message);
     }
@@ -147,7 +147,7 @@ export class PipelineService {
    * 6. High-contrast thumbnails
    */
   static async runProjectPipeline(projectId: string) {
-    const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as ProjectRecord | undefined;
+    const project = await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', projectId);
     if (!project) return;
 
     const projectDir = path.join(CONFIG.STORAGE_DIR, projectId);
@@ -194,11 +194,11 @@ export class PipelineService {
           } catch {}
         }
 
-        db.prepare(`
+        await db.run(`
           UPDATE projects
           SET title = ?, duration = ?, source_video_path = ?, updated_at = ?
           WHERE id = ?
-        `).run(title, duration, sourceVideoPath, new Date().toISOString(), projectId);
+        `, title, duration, sourceVideoPath, new Date().toISOString(), projectId);
       }
 
       this.addLog(projectId, 'success', `✅ Source video loaded: "${title}" (${Math.round(duration)}s)`);
@@ -244,7 +244,7 @@ export class PipelineService {
       // ----------------------------------------------------------------------
       // Clear any prior clips for this project if re-running
       try {
-        db.prepare('DELETE FROM clips WHERE project_id = ?').run(projectId);
+        await db.run('DELETE FROM clips WHERE project_id = ?', projectId);
       } catch {}
 
       const totalMoments = viralMoments.length;
@@ -256,13 +256,13 @@ export class PipelineService {
         clipIds.push(clipId);
         const now = new Date().toISOString();
 
-        db.prepare(`
+        await db.run(`
           INSERT INTO clips (
             id, project_id, title, caption, hashtags, hook_line, virality_score, reason,
-            start_time, end_time, crop_offset_x, caption_preset, caption_active_color, caption_base_color, words_per_burst,
+            start_time, end_time, duration, crop_offset_x, caption_preset, caption_active_color, caption_base_color, words_per_burst,
             title_options, caption_options, layout, hook_overlay, status, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'hormozi_gold', '#FFE600', '#FFFFFF', 2, ?, ?, 'blur_bg', 1, 'rendering', ?, ?)
-        `).run(
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'hormozi_gold', '#FFE600', '#FFFFFF', 2, ?, ?, 'blur_bg', 1, 'rendering', ?, ?)
+        `,
           clipId,
           projectId,
           moment.title,
@@ -273,6 +273,7 @@ export class PipelineService {
           moment.reason,
           moment.start,
           moment.end,
+          Math.max(1, moment.end - moment.start),
           JSON.stringify(moment.title_options || [moment.title]),
           JSON.stringify(moment.caption_options || [moment.caption]),
           now,
@@ -365,11 +366,11 @@ export class PipelineService {
           }
 
           const now = new Date().toISOString();
-          db.prepare(`
+          await db.run(`
             UPDATE clips
             SET video_path = ?, thumbnail_path = ?, status = 'draft', updated_at = ?
             WHERE id = ?
-          `).run(
+          `,
             storedVideoPath,
             storedThumbPath,
             now,
@@ -382,12 +383,11 @@ export class PipelineService {
           console.error(`Clip #${i + 1} rendering failed:`, clipErr.message);
           this.addLog(projectId, 'warn', `⚠️ Short #${i + 1} rendering error: ${clipErr.message}`);
 
-          // Mark this individual clip failed, but CONTINUE loop so other clips render!
-          db.prepare(`
+          await db.run(`
             UPDATE clips
             SET status = 'failed', error_message = ?, updated_at = ?
             WHERE id = ?
-          `).run(clipErr.message, new Date().toISOString(), clipId);
+          `, clipErr.message, new Date().toISOString(), clipId);
         }
       }
 
@@ -426,10 +426,10 @@ export class PipelineService {
     clipId: string,
     options?: number | ReRenderOptions
   ): Promise<ClipRecord> {
-    const clip = db.prepare('SELECT * FROM clips WHERE id = ?').get(clipId) as ClipRecord | undefined;
+    const clip = await db.get<ClipRecord>('SELECT * FROM clips WHERE id = ?', clipId);
     if (!clip) throw new Error(`Clip ${clipId} not found`);
 
-    let project = db.prepare('SELECT * FROM projects WHERE id = ?').get(clip.project_id) as ProjectRecord | undefined;
+    let project = await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', clip.project_id);
     if (!project) {
       throw new Error('Parent project not found');
     }
@@ -445,8 +445,8 @@ export class PipelineService {
         throw new Error('Original uploaded source video is missing on server.');
       }
       const dl = await downloadYouTubeVideo(project.youtube_url, projectDir);
-      db.prepare('UPDATE projects SET source_video_path = ?, updated_at = ? WHERE id = ?')
-        .run(dl.filePath, new Date().toISOString(), project.id);
+      await db.run('UPDATE projects SET source_video_path = ?, updated_at = ? WHERE id = ?',
+        dl.filePath, new Date().toISOString(), project.id);
       project = { ...project, source_video_path: dl.filePath };
     }
 
@@ -469,20 +469,20 @@ export class PipelineService {
     const cropOffsetX = opts.cropOffsetX !== undefined ? opts.cropOffsetX : (clip.crop_offset_x ?? 0);
     const startTime = opts.startTime !== undefined ? Math.max(0, opts.startTime) : clip.start_time;
     const endTime = opts.endTime !== undefined ? Math.max(startTime + 5, opts.endTime) : clip.end_time;
-    const layout = opts.layout || clip.layout || 'blur_bg';
+    const layout = (opts.layout || clip.layout || 'blur_bg') as 'blur_bg' | 'crop';
     const hookOverlay = opts.hookOverlay !== undefined ? opts.hookOverlay : (clip.hook_overlay !== 0);
 
-    const captionPreset = opts.captionPreset || (clip.caption_preset as CaptionPreset) || 'hormozi_gold';
-    const captionActiveColor = opts.captionActiveColor || clip.caption_active_color || '#FFE600';
-    const captionBaseColor = opts.captionBaseColor || clip.caption_base_color || '#FFFFFF';
-    const wordsPerBurst = opts.wordsPerBurst || clip.words_per_burst || 2;
+    const captionPreset = opts.captionPreset || ((clip as any).caption_preset as CaptionPreset) || 'hormozi_gold';
+    const captionActiveColor = opts.captionActiveColor || (clip as any).caption_active_color || '#FFE600';
+    const captionBaseColor = opts.captionBaseColor || (clip as any).caption_base_color || '#FFFFFF';
+    const wordsPerBurst = opts.wordsPerBurst || (clip as any).words_per_burst || 2;
 
     // Update status to rendering
-    db.prepare(`
+    await db.run(`
       UPDATE clips
       SET status = 'rendering', start_time = ?, end_time = ?, crop_offset_x = ?, layout = ?, hook_overlay = ?, updated_at = ?
       WHERE id = ?
-    `).run(startTime, endTime, cropOffsetX, layout, hookOverlay ? 1 : 0, new Date().toISOString(), clipId);
+    `, startTime, endTime, cropOffsetX, layout, hookOverlay ? 1 : 0, new Date().toISOString(), clipId);
 
     try {
       // Re-read transcript if exists to build ASS subtitles
@@ -565,13 +565,13 @@ export class PipelineService {
       }
 
       const now = new Date().toISOString();
-      db.prepare(`
+      await db.run(`
         UPDATE clips
         SET video_path = ?, thumbnail_path = ?, status = 'draft', start_time = ?, end_time = ?,
             crop_offset_x = ?, layout = ?, hook_overlay = ?, caption_preset = ?, caption_active_color = ?,
             caption_base_color = ?, words_per_burst = ?, updated_at = ?
         WHERE id = ?
-      `).run(
+      `,
         storedVideoPath,
         storedThumbPath,
         startTime,
@@ -587,10 +587,10 @@ export class PipelineService {
         clipId
       );
 
-      return db.prepare('SELECT * FROM clips WHERE id = ?').get(clipId) as ClipRecord;
+      return (await db.get<ClipRecord>('SELECT * FROM clips WHERE id = ?', clipId))!;
     } catch (err: any) {
-      db.prepare("UPDATE clips SET status = 'draft', error_message = ?, updated_at = ? WHERE id = ?")
-        .run(err.message, new Date().toISOString(), clipId);
+      await db.run("UPDATE clips SET status = 'draft', error_message = ?, updated_at = ? WHERE id = ?",
+        err.message, new Date().toISOString(), clipId);
       throw err;
     }
   }

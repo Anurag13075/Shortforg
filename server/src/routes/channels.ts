@@ -6,15 +6,15 @@ export const channelsRouter = Router();
 /**
  * GET /api/channels - List all connected YouTube channels
  */
-channelsRouter.get('/', (_req: Request, res: Response) => {
+channelsRouter.get('/', async (_req: Request, res: Response) => {
   try {
-    const channels = db.prepare(`
+    const channels = await db.all(`
       SELECT c.id, c.title, c.avatar_url, c.refresh_token, c.access_token, c.token_expiry, c.status, c.created_at, c.updated_at,
         (SELECT COUNT(*) FROM schedule_queue WHERE channel_id = c.id AND status = 'posted') as total_posted,
         (SELECT COUNT(*) FROM schedule_queue WHERE channel_id = c.id AND status = 'scheduled') as total_scheduled
       FROM channels c
       ORDER BY c.created_at DESC
-    `).all();
+    `);
 
     res.json({ success: true, data: channels });
   } catch (err: any) {
@@ -25,7 +25,7 @@ channelsRouter.get('/', (_req: Request, res: Response) => {
 /**
  * POST /api/channels/sync - Restore channels from client vault (preserves accounts across all redeployments)
  */
-channelsRouter.post('/sync', (req: Request, res: Response) => {
+channelsRouter.post('/sync', async (req: Request, res: Response) => {
   const { channels } = req.body;
   if (!Array.isArray(channels) || channels.length === 0) {
     return res.json({ success: true, synced: 0 });
@@ -37,9 +37,9 @@ channelsRouter.post('/sync', (req: Request, res: Response) => {
   for (const ch of channels) {
     if (!ch.id || !ch.title) continue;
     try {
-      const existing = db.prepare('SELECT id FROM channels WHERE id = ?').get(ch.id);
+      const existing = await db.get('SELECT id FROM channels WHERE id = ?', ch.id);
       if (existing) {
-        db.prepare(`
+        await db.run(`
           UPDATE channels
           SET title = ?, avatar_url = COALESCE(?, avatar_url),
               refresh_token = COALESCE(?, refresh_token),
@@ -47,7 +47,7 @@ channelsRouter.post('/sync', (req: Request, res: Response) => {
               token_expiry = COALESCE(?, token_expiry),
               status = ?, updated_at = ?
           WHERE id = ?
-        `).run(
+        `,
           ch.title,
           ch.avatar_url || null,
           ch.refresh_token || null,
@@ -58,10 +58,10 @@ channelsRouter.post('/sync', (req: Request, res: Response) => {
           ch.id
         );
       } else {
-        db.prepare(`
+        await db.run(`
           INSERT INTO channels (id, title, avatar_url, refresh_token, access_token, token_expiry, status, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
+        `,
           ch.id,
           ch.title,
           ch.avatar_url || null,
@@ -85,14 +85,14 @@ channelsRouter.post('/sync', (req: Request, res: Response) => {
 /**
  * DELETE /api/channels/:id - Remove/disconnect a channel
  */
-channelsRouter.delete('/:id', (req: Request, res: Response) => {
+channelsRouter.delete('/:id', async (req: Request, res: Response) => {
   try {
-    const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(req.params.id) as ChannelRecord | undefined;
+    const channel = await db.get<ChannelRecord>('SELECT * FROM channels WHERE id = ?', req.params.id);
     if (!channel) {
       return res.status(404).json({ success: false, error: 'Channel not found' });
     }
 
-    db.prepare('DELETE FROM channels WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM channels WHERE id = ?', req.params.id);
     res.json({ success: true, message: `Disconnected channel "${channel.title}"` });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });

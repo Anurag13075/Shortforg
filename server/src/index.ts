@@ -4,10 +4,11 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { CONFIG } from './config.js';
-import { initDatabase, isPostgresActive } from './db/index.js';
+import { initDatabase, isPostgresActive, registerHeartbeat, getLiveInstances, hasAnotherLiveInstance, CONTAINER_ID } from './db/index.js';
 import { FFmpegService } from './services/ffmpeg.js';
 import { SchedulerService } from './services/scheduler.js';
 import { ObjectStorageService } from './services/objectStorage.js';
+import { JobService } from './services/jobs.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,6 +21,8 @@ import { authRouter } from './routes/auth.js';
 import { copilotRouter } from './routes/copilot.js';
 import { cookiesRouter } from './routes/cookies.js';
 import { longformRouter } from './routes/longform.js';
+import { scriptStudioRouter } from './routes/scriptStudio.js';
+import { ScriptStudioPipeline } from './services/scriptStudioPipeline.js';
 import { ensureYtDlpBinary, ensureLatestYtDlp, getYtDlpEnv, lastYtdlpUpdateStatus } from './services/downloader.js';
 import { execSync } from 'child_process';
 
@@ -55,9 +58,11 @@ if (missingKeys.length > 0) {
   console.warn('   Fill them in your .env file to enable complete automated downloading, transcription, and YouTube publishing.');
 }
 
-// Initialize SQLite database
-initDatabase();
-console.log(`📁 Database initialized at: ${CONFIG.DB_PATH}`);
+// Initialize database (PostgreSQL or local SQLite)
+await initDatabase();
+await registerHeartbeat('web');
+setInterval(() => { registerHeartbeat('web').catch(() => {}); }, 15000);
+console.log(`📁 Database initialized (${isPostgresActive() ? 'PostgreSQL' : CONFIG.DB_PATH})`);
 console.log(`💾 Storage folder initialized at: ${CONFIG.STORAGE_DIR}`);
 
 // ----------------------------------------------------------------------------
@@ -83,17 +88,33 @@ app.use('/api/schedule', scheduleRouter);
 app.use('/api/copilot', copilotRouter);
 app.use('/api/cookies', cookiesRouter);
 app.use('/api/longform', longformRouter);
+app.use('/api/script-studio', scriptStudioRouter);
 app.use('/auth', authRouter);
 
-// Health & System Info
-app.get('/api/health', (_req, res) => {
+// Health & System Info (/api/health and /health)
+const healthHandler = async (_req: any, res: any) => {
+  const live = await getLiveInstances(45);
+  const workerBeat = live.find((i) => i.role === 'worker') || null;
+  let chromeAvailable = false;
+  try {
+    execSync('which chromium chromium-browser google-chrome chrome-headless-shell 2>/dev/null', { timeout: 2000 });
+    chromeAvailable = true;
+  } catch {}
+
   res.json({
     status: 'ok',
+    containerId: CONTAINER_ID,
+    instanceCount: live.length,
+    workerHeartbeat: workerBeat?.last_heartbeat || null,
+    chrome: chromeAvailable,
     ffmpeg: FFmpegService.checkAvailability(),
     config: {
       hasVidKraken: Boolean(CONFIG.VIDKRAKEN_API_KEY),
       hasGroq: Boolean(CONFIG.GROQ_API_KEY),
       hasGoogleOAuth: Boolean(CONFIG.GOOGLE_CLIENT_ID && CONFIG.GOOGLE_CLIENT_SECRET),
+      hasElevenLabs: Boolean(CONFIG.ELEVENLABS_API_KEY),
+      hasPexels: Boolean(process.env.PEXELS_API_KEY),
+      renderMode: (process.env.RENDER_MODE || 'local').trim(),
       appUrl: CONFIG.APP_URL,
       googleRedirectUri: CONFIG.GOOGLE_REDIRECT_URI,
       storageDir: CONFIG.STORAGE_DIR,
@@ -102,7 +123,9 @@ app.get('/api/health', (_req, res) => {
       objectStorage: ObjectStorageService.isEnabled()
     }
   });
-});
+};
+app.get('/api/health', healthHandler);
+app.get('/health', healthHandler);
 
 app.get('/api/health/ytdlp', async (_req, res) => {
   try {
@@ -163,9 +186,25 @@ if (fs.existsSync(clientDist)) {
 }
 
 // ----------------------------------------------------------------------------
-// Start Scheduler & HTTP Server
+// Start Scheduler, Integrity Check & HTTP Server
 // ----------------------------------------------------------------------------
-SchedulerService.startScheduler();
+hasAnotherLiveInstance('web').then((duplicate) => {
+  if (duplicate) {
+    console.warn('⚠️ Another live web container is already active; skipping duplicate background scheduler.');
+    return;
+  }
+  SchedulerService.startScheduler();
+  JobService.runAssetIntegrityCheck().catch(() => {});
+  setInterval(() => { JobService.runAssetIntegrityCheck().catch(() => {}); }, 24 * 60 * 60 * 1000);
+}).catch(() => {});
+
+if ((process.env.RENDER_MODE || 'local').trim() === 'local') {
+  JobService.registerHandler('script_render', async (job) => {
+    const payload = JSON.parse(job.payload || '{}');
+    await ScriptStudioPipeline.executeRenderJob(job.id, payload.scriptProjectId);
+  });
+  JobService.startWorkerLoop().catch(() => {});
+}
 ensureLatestYtDlp().catch(() => {});
 if (ObjectStorageService.isEnabled()) {
   const cookiePath = path.join(CONFIG.STORAGE_DIR, 'cookies.txt');

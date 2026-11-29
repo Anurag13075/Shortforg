@@ -13,14 +13,14 @@ export const longformRouter = Router();
 /**
  * GET /api/longform - List all longform projects
  */
-longformRouter.get('/', (_req: Request, res: Response) => {
+longformRouter.get('/', async (_req: Request, res: Response) => {
   try {
-    const projects = db.prepare(`
+    const projects = await db.all(`
       SELECT p.*, ch.title as channel_title, ch.avatar_url as channel_avatar
       FROM longform_projects p
       LEFT JOIN channels ch ON p.assigned_channel_id = ch.id
       ORDER BY p.created_at DESC
-    `).all() as any[];
+    `);
 
     // Parse chapters JSON for preview count
     const enriched = projects.map((p) => {
@@ -44,7 +44,7 @@ longformRouter.get('/', (_req: Request, res: Response) => {
 /**
  * POST /api/longform/sync - Restore projects from client localStorage vault
  */
-longformRouter.post('/sync', (req: Request, res: Response) => {
+longformRouter.post('/sync', async (req: Request, res: Response) => {
   const { projects } = req.body;
   if (!Array.isArray(projects)) {
     return res.status(400).json({ success: false, error: 'projects array required' });
@@ -55,16 +55,16 @@ longformRouter.post('/sync', (req: Request, res: Response) => {
 
   for (const p of projects) {
     try {
-      const existing = db.prepare('SELECT id FROM longform_projects WHERE id = ?').get(p.id);
+      const existing = await db.get('SELECT id FROM longform_projects WHERE id = ?', p.id);
       if (!existing && p.id && p.topic) {
-        db.prepare(`
+        await db.run(`
           INSERT INTO longform_projects (
             id, title, topic, source_urls, target_duration, actual_duration,
             status, progress, stage_message, error_message, chapters,
             script_outline, video_path, thumbnail_path, assigned_channel_id,
             created_at, updated_at
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
+        `,
           p.id,
           p.title || p.topic,
           p.topic,
@@ -96,7 +96,7 @@ longformRouter.post('/sync', (req: Request, res: Response) => {
 /**
  * POST /api/longform - Create new longform project & launch pipeline
  */
-longformRouter.post('/', (req: Request, res: Response) => {
+longformRouter.post('/', async (req: Request, res: Response) => {
   const { topic, sourceUrls, targetDuration, narratorEnabled, narratorVoice } = req.body;
 
   const cleanTopic = typeof topic === 'string' && topic.trim() ? topic.trim() : 'Auto-Synthesized Documentary';
@@ -122,21 +122,20 @@ longformRouter.post('/', (req: Request, res: Response) => {
     : 'en-US-AndrewMultilingualNeural';
 
   try {
-    db.prepare(`
+    await db.run(`
       INSERT INTO longform_projects (
         id, topic, title, source_urls, target_duration, actual_duration,
         status, progress, stage_message, narrator_enabled, narrator_voice, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, 0, 'pending', 0, 'Project created. Initializing Long-Form Studio Engine...', ?, ?, ?, ?)
-    `).run(projectId, cleanTopic, cleanTopic, JSON.stringify(cleanUrls), durationSec, useNarrator, voiceName, now, now);
+    `, projectId, cleanTopic, cleanTopic, JSON.stringify(cleanUrls), durationSec, useNarrator, voiceName, now, now);
 
-    // Launch background pipeline
     setImmediate(() => {
       LongformPipelineService.runPipeline(projectId).catch((err) => {
         console.error(`Long-Form pipeline failed for ${projectId}:`, err);
       });
     });
 
-    const project = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId) as LongformProjectRecord;
+    const project = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', projectId);
     res.status(201).json({ success: true, data: project });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -146,16 +145,16 @@ longformRouter.post('/', (req: Request, res: Response) => {
 /**
  * GET /api/longform/:id - Get project details
  */
-longformRouter.get('/:id', (req: Request, res: Response) => {
+longformRouter.get('/:id', async (req: Request, res: Response) => {
   const projectId = String(req.params.id);
 
   try {
-    const project = db.prepare(`
+    const project = await db.get<any>(`
       SELECT p.*, ch.title as channel_title, ch.avatar_url as channel_avatar
       FROM longform_projects p
       LEFT JOIN channels ch ON p.assigned_channel_id = ch.id
       WHERE p.id = ?
-    `).get(projectId) as any;
+    `, projectId);
 
     if (!project) {
       return res.status(404).json({ success: false, error: 'Long-form project not found' });
@@ -195,9 +194,9 @@ longformRouter.get('/:id/logs', (req: Request, res: Response) => {
 /**
  * GET /api/longform/:id/progress - SSE stream for live progress
  */
-longformRouter.get('/:id/progress', (req: Request, res: Response) => {
+longformRouter.get('/:id/progress', async (req: Request, res: Response) => {
   const projectId = String(req.params.id);
-  const project = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId) as LongformProjectRecord | undefined;
+  const project = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', projectId);
 
   if (!project) {
     return res.status(404).json({ success: false, error: 'Project not found' });
@@ -228,19 +227,19 @@ longformRouter.get('/:id/progress', (req: Request, res: Response) => {
 /**
  * POST /api/longform/:id/retry - Retry failed pipeline
  */
-longformRouter.post('/:id/retry', (req: Request, res: Response) => {
+longformRouter.post('/:id/retry', async (req: Request, res: Response) => {
   const projectId = String(req.params.id);
-  const project = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId) as LongformProjectRecord | undefined;
+  const project = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', projectId);
 
   if (!project) {
     return res.status(404).json({ success: false, error: 'Project not found' });
   }
 
-  db.prepare(`
+  await db.run(`
     UPDATE longform_projects
     SET status = 'pending', progress = 0, stage_message = 'Retrying synthesis pipeline...', error_message = NULL, updated_at = ?
     WHERE id = ?
-  `).run(new Date().toISOString(), projectId);
+  `, new Date().toISOString(), projectId);
 
   setImmediate(() => {
     LongformPipelineService.runPipeline(projectId).catch((err) => {
@@ -248,7 +247,7 @@ longformRouter.post('/:id/retry', (req: Request, res: Response) => {
     });
   });
 
-  const updated = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId);
+  const updated = await db.get('SELECT * FROM longform_projects WHERE id = ?', projectId);
   res.json({ success: true, data: updated });
 });
 
@@ -279,16 +278,16 @@ longformRouter.post('/:id/render', async (req: Request, res: Response) => {
 /**
  * DELETE /api/longform/:id - Delete project & storage files
  */
-longformRouter.delete('/:id', (req: Request, res: Response) => {
+longformRouter.delete('/:id', async (req: Request, res: Response) => {
   const projectId = String(req.params.id);
 
   try {
-    const project = db.prepare('SELECT id FROM longform_projects WHERE id = ?').get(projectId);
+    const project = await db.get('SELECT id FROM longform_projects WHERE id = ?', projectId);
     if (!project) {
       return res.status(404).json({ success: false, error: 'Project not found' });
     }
 
-    db.prepare('DELETE FROM longform_projects WHERE id = ?').run(projectId);
+    await db.run('DELETE FROM longform_projects WHERE id = ?', projectId);
 
     // Delete local folder & S3 objects
     const projectDir = path.join(CONFIG.STORAGE_DIR, `longform_${projectId}`);
@@ -312,7 +311,7 @@ longformRouter.delete('/:id', (req: Request, res: Response) => {
  */
 longformRouter.get('/:id/video', async (req: Request, res: Response) => {
   try {
-    const project = db.prepare('SELECT video_path FROM longform_projects WHERE id = ?').get(req.params.id) as { video_path: string } | undefined;
+    const project = await db.get<{ video_path: string }>('SELECT video_path FROM longform_projects WHERE id = ?', req.params.id);
     if (!project || !project.video_path) {
       return res.status(404).json({ success: false, error: 'Video file not ready' });
     }
@@ -379,7 +378,7 @@ longformRouter.get('/:id/video', async (req: Request, res: Response) => {
  */
 longformRouter.get('/:id/thumbnail', async (req: Request, res: Response) => {
   try {
-    const project = db.prepare('SELECT thumbnail_path FROM longform_projects WHERE id = ?').get(req.params.id) as { thumbnail_path: string } | undefined;
+    const project = await db.get<{ thumbnail_path: string }>('SELECT thumbnail_path FROM longform_projects WHERE id = ?', req.params.id);
     if (!project || !project.thumbnail_path) {
       return res.status(404).json({ success: false, error: 'Thumbnail not ready' });
     }
@@ -410,7 +409,7 @@ longformRouter.get('/:id/thumbnail', async (req: Request, res: Response) => {
  */
 longformRouter.all('/:id/download', async (req: Request, res: Response) => {
   try {
-    const project = db.prepare('SELECT title, video_path FROM longform_projects WHERE id = ?').get(req.params.id) as any;
+    const project = await db.get<any>('SELECT title, video_path FROM longform_projects WHERE id = ?', req.params.id);
     if (!project || !project.video_path) {
       return res.status(404).json({ success: false, error: 'Video not ready' });
     }
@@ -446,12 +445,12 @@ longformRouter.all('/:id/download', async (req: Request, res: Response) => {
 /**
  * PATCH /api/longform/:id/metadata - Update custom YouTube title and description
  */
-longformRouter.patch('/:id/metadata', (req: Request, res: Response) => {
+longformRouter.patch('/:id/metadata', async (req: Request, res: Response) => {
   const projectId = String(req.params.id);
   const { title, description } = req.body;
 
   try {
-    const project = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId) as LongformProjectRecord | undefined;
+    const project = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', projectId);
     if (!project) {
       return res.status(404).json({ success: false, error: 'Project not found' });
     }
@@ -459,18 +458,18 @@ longformRouter.patch('/:id/metadata', (req: Request, res: Response) => {
     const nextTitle = typeof title === 'string' && title.trim() ? title.trim() : project.title;
     const nextDescription = typeof description === 'string' ? description : project.description ?? null;
 
-    db.prepare(`
+    await db.run(`
       UPDATE longform_projects
       SET title = ?, description = ?, updated_at = ?
       WHERE id = ?
-    `).run(nextTitle, nextDescription, new Date().toISOString(), projectId);
+    `, nextTitle, nextDescription, new Date().toISOString(), projectId);
 
-    const updated = db.prepare(`
+    const updated = await db.get<any>(`
       SELECT p.*, ch.title as channel_title, ch.avatar_url as channel_avatar
       FROM longform_projects p
       LEFT JOIN channels ch ON p.assigned_channel_id = ch.id
       WHERE p.id = ?
-    `).get(projectId) as any;
+    `, projectId);
 
     res.json({ success: true, data: updated, message: 'Title & description saved!' });
   } catch (err: any) {
@@ -495,7 +494,7 @@ longformRouter.post('/:id/thumbnail', async (req: Request, res: Response) => {
   }
 
   try {
-    const project = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId) as LongformProjectRecord | undefined;
+    const project = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', projectId);
     if (!project) {
       return res.status(404).json({ success: false, error: 'Project not found' });
     }
@@ -521,18 +520,18 @@ longformRouter.post('/:id/thumbnail', async (req: Request, res: Response) => {
       );
     }
 
-    db.prepare(`
+    await db.run(`
       UPDATE longform_projects
       SET thumbnail_path = ?, updated_at = ?
       WHERE id = ?
-    `).run(storedThumbPath, new Date().toISOString(), projectId);
+    `, storedThumbPath, new Date().toISOString(), projectId);
 
-    const updated = db.prepare(`
+    const updated = await db.get<any>(`
       SELECT p.*, ch.title as channel_title, ch.avatar_url as channel_avatar
       FROM longform_projects p
       LEFT JOIN channels ch ON p.assigned_channel_id = ch.id
       WHERE p.id = ?
-    `).get(projectId) as any;
+    `, projectId);
 
     res.json({ success: true, data: updated, message: 'Custom thumbnail uploaded!' });
   } catch (err: any) {
@@ -543,14 +542,14 @@ longformRouter.post('/:id/thumbnail', async (req: Request, res: Response) => {
 /**
  * POST /api/longform/:id/assign-channel - Assign YouTube channel
  */
-longformRouter.post('/:id/assign-channel', (req: Request, res: Response) => {
+longformRouter.post('/:id/assign-channel', async (req: Request, res: Response) => {
   const { channel_id } = req.body;
   const projectId = String(req.params.id);
 
   try {
-    const channel = channel_id ? db.prepare('SELECT * FROM channels WHERE id = ?').get(channel_id) : null;
-    db.prepare('UPDATE longform_projects SET assigned_channel_id = ?, updated_at = ? WHERE id = ?')
-      .run(channel ? channel_id : null, new Date().toISOString(), projectId);
+    const channel = channel_id ? await db.get('SELECT * FROM channels WHERE id = ?', channel_id) : null;
+    await db.run('UPDATE longform_projects SET assigned_channel_id = ?, updated_at = ? WHERE id = ?',
+      channel ? channel_id : null, new Date().toISOString(), projectId);
 
     res.json({ success: true, message: 'Channel assigned successfully' });
   } catch (err: any) {
@@ -561,15 +560,15 @@ longformRouter.post('/:id/assign-channel', (req: Request, res: Response) => {
 /**
  * POST /api/longform/:id/schedule - Schedule or immediately publish a long-form video to YouTube
  */
-longformRouter.post('/:id/schedule', (req: Request, res: Response) => {
-  const { channel_id, scheduled_time, publish_now } = req.body;
+longformRouter.post('/:id/schedule', async (req: Request, res: Response) => {
+  const { channel_id, scheduled_time, publish_now, ai_disclosure } = req.body;
   const projectId = String(req.params.id);
 
   if (!channel_id) {
     return res.status(400).json({ success: false, error: 'Target YouTube channel_id is required' });
   }
 
-  const project = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId) as LongformProjectRecord | undefined;
+  const project = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', projectId);
   if (!project) {
     return res.status(404).json({ success: false, error: 'Project not found' });
   }
@@ -578,7 +577,7 @@ longformRouter.post('/:id/schedule', (req: Request, res: Response) => {
     return res.status(400).json({ success: false, error: 'Video is still processing or missing. Only completed videos can be scheduled.' });
   }
 
-  const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(channel_id) as ChannelRecord | undefined;
+  const channel = await db.get<ChannelRecord>('SELECT * FROM channels WHERE id = ?', channel_id);
   if (!channel) {
     return res.status(404).json({ success: false, error: 'YouTube channel not found in database' });
   }
@@ -590,21 +589,21 @@ longformRouter.post('/:id/schedule', (req: Request, res: Response) => {
     if (publish_now) {
       targetTime = now;
     } else if (!targetTime) {
-      // Default to tomorrow 6:00 PM IST
       const tomorrow = new Date();
       tomorrow.setDate(tomorrow.getDate() + 1);
       tomorrow.setHours(18, 0, 0, 0);
       targetTime = tomorrow.toISOString();
     }
 
-    db.prepare(`
+    await db.run(`
       UPDATE longform_projects
       SET assigned_channel_id = ?,
           scheduled_time = ?,
           schedule_status = 'scheduled',
+          ai_disclosure = ?,
           updated_at = ?
       WHERE id = ?
-    `).run(channel_id, targetTime, now, projectId);
+    `, channel_id, targetTime, ai_disclosure ? 1 : 0, now, projectId);
 
     if (publish_now) {
       setImmediate(() => {
@@ -614,12 +613,12 @@ longformRouter.post('/:id/schedule', (req: Request, res: Response) => {
       });
     }
 
-    const updated = db.prepare(`
+    const updated = await db.get<any>(`
       SELECT p.*, ch.title as channel_title, ch.avatar_url as channel_avatar
       FROM longform_projects p
       LEFT JOIN channels ch ON p.assigned_channel_id = ch.id
       WHERE p.id = ?
-    `).get(projectId) as any;
+    `, projectId);
 
     res.json({
       success: true,
@@ -634,11 +633,11 @@ longformRouter.post('/:id/schedule', (req: Request, res: Response) => {
 /**
  * POST /api/longform/:id/cancel-schedule - Cancel a scheduled upload
  */
-longformRouter.post('/:id/cancel-schedule', (req: Request, res: Response) => {
+longformRouter.post('/:id/cancel-schedule', async (req: Request, res: Response) => {
   const projectId = String(req.params.id);
 
   try {
-    const project = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId) as LongformProjectRecord | undefined;
+    const project = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', projectId);
     if (!project) {
       return res.status(404).json({ success: false, error: 'Project not found' });
     }
@@ -647,20 +646,20 @@ longformRouter.post('/:id/cancel-schedule', (req: Request, res: Response) => {
       return res.status(400).json({ success: false, error: 'Upload is already in progress and cannot be cancelled.' });
     }
 
-    db.prepare(`
+    await db.run(`
       UPDATE longform_projects
       SET schedule_status = 'none',
           scheduled_time = NULL,
           updated_at = ?
       WHERE id = ?
-    `).run(new Date().toISOString(), projectId);
+    `, new Date().toISOString(), projectId);
 
-    const updated = db.prepare(`
+    const updated = await db.get<any>(`
       SELECT p.*, ch.title as channel_title, ch.avatar_url as channel_avatar
       FROM longform_projects p
       LEFT JOIN channels ch ON p.assigned_channel_id = ch.id
       WHERE p.id = ?
-    `).get(projectId) as any;
+    `, projectId);
 
     res.json({ success: true, data: updated, message: 'Scheduled upload cancelled' });
   } catch (err: any) {

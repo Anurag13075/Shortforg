@@ -44,33 +44,25 @@ export async function pickViralMoments(
 
   const groq = new Groq({ apiKey });
 
-  // Format transcript segments with timestamps to guide the LLM.
-  // Strictly budget tokens to stay under Groq's 7,000-8,000 Input Tokens Per Minute (ITPM) limit.
-  const totalWords = words.length;
-  let chunkSize = 35;
-  if (totalWords > 800) chunkSize = 50;
-  if (totalWords > 1800) chunkSize = 65;
-
+  // Build ~3-minute sliding windows across the entire transcript (no arbitrary 22-chunk drop)
+  const windowSec = 180;
+  const strideSec = 150;
   const rawSlices: { start: string; end: string; text: string }[] = [];
-  for (let i = 0; i < words.length; i += chunkSize) {
-    const slice = words.slice(i, i + chunkSize);
-    const start = slice[0].start.toFixed(1);
-    const end = slice[slice.length - 1].end.toFixed(1);
-    const text = slice.map((w) => w.word).join(' ');
-    rawSlices.push({ start, end, text });
+  const maxEnd = words.length > 0 ? words[words.length - 1].end : videoDuration;
+  for (let wStart = 0; wStart < Math.max(1, maxEnd); wStart += strideSec) {
+    const wEnd = wStart + windowSec;
+    const slice = words.filter((w) => w.start >= wStart && w.start < wEnd);
+    if (slice.length > 0) {
+      rawSlices.push({
+        start: slice[0].start.toFixed(1),
+        end: slice[slice.length - 1].end.toFixed(1),
+        text: slice.map((w) => w.word).join(' ').slice(0, 1200)
+      });
+    }
+    if (wEnd >= maxEnd) break;
   }
 
-  // If transcript is long, sample at most 22 chunks across the video timeline (~1,300 words / ~1,700 tokens)
-  let selectedSlices = rawSlices;
-  if (rawSlices.length > 22) {
-    const maxChunks = 22;
-    const step = rawSlices.length / maxChunks;
-    selectedSlices = [];
-    for (let i = 0; i < maxChunks; i++) {
-      const idx = Math.min(rawSlices.length - 1, Math.floor(i * step));
-      selectedSlices.push(rawSlices[idx]);
-    }
-  }
+  const selectedSlices = rawSlices.slice(0, 16);
 
   const timestampedChunks = selectedSlices.map((s) => `[${s.start}s - ${s.end}s]: ${s.text}`);
   const nicheInstruction = NICHE_PROMPTS[niche] || NICHE_PROMPTS.high_energy;
@@ -196,9 +188,13 @@ ${timestampedChunks.join('\n\n')}`;
 
   const momentsRaw: any[] = parsed?.moments || parsed?.clips || parsed?.viral_moments || [];
 
+  const BANNED_SHORT_TITLES = /untold truth|why 99%|why 99 percent|the secret to success|never give up/i;
+  const maxShorts = Math.min(6, targetCount);
+
   // Validate, snap to natural sentence boundaries, and sanitize each moment
   const validatedMoments: ViralMoment[] = [];
   for (const m of momentsRaw) {
+    if (validatedMoments.length >= maxShorts) break;
     const rawStart = parseFloat(m.start);
     const rawEnd = parseFloat(m.end);
 
@@ -206,17 +202,23 @@ ${timestampedChunks.join('\n\n')}`;
       continue;
     }
 
-    // Snap to natural sentence beginnings and conclusions so words are never cut off
-    const snapped = snapToSentenceBoundaries(rawStart, rawEnd, words, videoDuration, 18, 42);
+    // Snap to natural sentence beginnings (no conjunctions) and conclusions (+0.3s)
+    const snapped = snapToSentenceBoundaries(rawStart, rawEnd, words, videoDuration, 18, 45);
+    if (/^(and|but|so|because)[,.!?]*$/i.test(snapped.startWord.trim())) {
+      continue;
+    }
 
-    const title = (m.title || 'Untitled Short')
+    const rawTitle = String(m.title || '')
       .replace(/["'\\]/g, '')
       .replace(/\s+/g, ' ')
-      .trim()
-      .substring(0, 70);
+      .trim();
+    if (!rawTitle || BANNED_SHORT_TITLES.test(rawTitle)) {
+      continue;
+    }
+    const title = rawTitle.substring(0, 60);
 
     const titleOptions: string[] = Array.isArray(m.title_options) && m.title_options.length > 0
-      ? m.title_options.map((t: string) => String(t).replace(/["'\\]/g, '').trim().substring(0, 70))
+      ? m.title_options.map((t: string) => String(t).replace(/["'\\]/g, '').trim().substring(0, 60)).filter((t: string) => t && !BANNED_SHORT_TITLES.test(t))
       : [title];
     if (!titleOptions.includes(title)) {
       titleOptions.unshift(title);

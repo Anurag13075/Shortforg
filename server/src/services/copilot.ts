@@ -38,21 +38,21 @@ export class CopilotService {
     const groq = new Groq({ apiKey });
 
     // 1. Gather all studio data context
-    const channels = db.prepare(`
+    const channels = await db.all(`
       SELECT c.id, c.title, c.avatar_url, c.status,
         (SELECT COUNT(*) FROM schedule_queue WHERE channel_id = c.id AND status = 'posted') as total_posted
       FROM channels c
       ORDER BY c.created_at ASC
-    `).all() as any[];
+    `);
 
-    const projects = db.prepare(`
+    const projects = await db.all(`
       SELECT p.id, p.title, p.status, p.created_at,
         (SELECT COUNT(*) FROM clips WHERE project_id = p.id) as clip_count
       FROM projects p
       ORDER BY p.created_at DESC
-    `).all() as any[];
+    `);
 
-    const clips = db.prepare(`
+    const clips = await db.all(`
       SELECT
         c.id, c.project_id, c.title, c.hook_line, c.virality_score, c.status,
         c.start_time, c.end_time, c.assigned_channel_id,
@@ -62,9 +62,9 @@ export class CopilotService {
       JOIN projects p ON c.project_id = p.id
       LEFT JOIN channels ch ON c.assigned_channel_id = ch.id
       ORDER BY c.virality_score DESC, c.created_at DESC
-    `).all() as any[];
+    `);
 
-    const queue = db.prepare(`
+    const queue = await db.all(`
       SELECT
         q.id, q.clip_id, q.channel_id, q.scheduled_time, q.status, q.retry_count,
         c.title as clip_title, c.virality_score,
@@ -73,7 +73,7 @@ export class CopilotService {
       JOIN clips c ON q.clip_id = c.id
       JOIN channels ch ON q.channel_id = ch.id
       ORDER BY q.scheduled_time ASC
-    `).all() as any[];
+    `);
 
     const now = new Date();
     const istDateStr = now.toLocaleDateString('en-IN', {
@@ -229,70 +229,53 @@ You MUST output strictly valid JSON matching this schema:
     let deletedCount = 0;
     let rescheduledCount = 0;
 
-    const insertQueueStmt = db.prepare(`
-      INSERT INTO schedule_queue (id, clip_id, channel_id, scheduled_time, status, retry_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'scheduled', 0, ?, ?)
-    `);
-
-    const updateClipStatusStmt = db.prepare(`
-      UPDATE clips
-      SET status = ?,
-          assigned_channel_id = COALESCE(?, assigned_channel_id),
-          updated_at = ?
-      WHERE id = ?
-    `);
-
-    const updateQueueTimeStmt = db.prepare(`
-      UPDATE schedule_queue
-      SET scheduled_time = ?,
-          status = 'scheduled',
-          updated_at = ?
-      WHERE id = ?
-    `);
-
-    const deleteQueueStmt = db.prepare(`
-      DELETE FROM schedule_queue WHERE id = ?
-    `);
-
-    db.transaction(() => {
+    await db.transaction(async (tx) => {
       for (const act of actions) {
         if (act.type === 'schedule' && act.clip_id && act.channel_id && act.scheduled_time) {
-          // Check if already in queue with status 'scheduled'
-          const existing = db.prepare(`
+          const existing = await tx.get(`
             SELECT id FROM schedule_queue
             WHERE clip_id = ? AND channel_id = ? AND status = 'scheduled'
-          `).get(act.clip_id, act.channel_id);
+          `, act.clip_id, act.channel_id);
 
           if (existing) {
-            // Update time
-            updateQueueTimeStmt.run(act.scheduled_time, now, (existing as any).id);
+            await tx.run(`
+              UPDATE schedule_queue
+              SET scheduled_time = ?, status = 'scheduled', updated_at = ?
+              WHERE id = ?
+            `, act.scheduled_time, now, (existing as any).id);
           } else {
-            // Insert new queue record
-            insertQueueStmt.run(
-              uuidv4(),
-              act.clip_id,
-              act.channel_id,
-              act.scheduled_time,
-              now,
-              now
-            );
+            await tx.run(`
+              INSERT INTO schedule_queue (id, clip_id, channel_id, scheduled_time, status, retry_count, created_at, updated_at)
+              VALUES (?, ?, ?, ?, 'scheduled', 0, ?, ?)
+            `, uuidv4(), act.clip_id, act.channel_id, act.scheduled_time, now, now);
           }
 
-          // Mark clip as scheduled and assigned
-          updateClipStatusStmt.run('scheduled', act.channel_id, now, act.clip_id);
+          await tx.run(`
+            UPDATE clips
+            SET status = ?, assigned_channel_id = COALESCE(?, assigned_channel_id), updated_at = ?
+            WHERE id = ?
+          `, 'scheduled', act.channel_id, now, act.clip_id);
           scheduledCount++;
         } else if (act.type === 'approve' && act.clip_id) {
-          updateClipStatusStmt.run('approved', act.channel_id || null, now, act.clip_id);
+          await tx.run(`
+            UPDATE clips
+            SET status = ?, assigned_channel_id = COALESCE(?, assigned_channel_id), updated_at = ?
+            WHERE id = ?
+          `, 'approved', act.channel_id || null, now, act.clip_id);
           approvedCount++;
         } else if (act.type === 'reschedule' && act.queue_id && act.scheduled_time) {
-          updateQueueTimeStmt.run(act.scheduled_time, now, act.queue_id);
+          await tx.run(`
+            UPDATE schedule_queue
+            SET scheduled_time = ?, status = 'scheduled', updated_at = ?
+            WHERE id = ?
+          `, act.scheduled_time, now, act.queue_id);
           rescheduledCount++;
         } else if (act.type === 'delete_queue' && act.queue_id) {
-          deleteQueueStmt.run(act.queue_id);
+          await tx.run('DELETE FROM schedule_queue WHERE id = ?', act.queue_id);
           deletedCount++;
         }
       }
-    })();
+    });
 
     const parts: string[] = [];
     if (scheduledCount > 0) parts.push(`${scheduledCount} Shorts queued for publication`);

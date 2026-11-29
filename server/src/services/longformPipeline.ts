@@ -104,11 +104,11 @@ export class LongformPipelineService {
   ) {
     const now = new Date().toISOString();
     try {
-      db.prepare(`
+      db.run(`
         UPDATE longform_projects
         SET status = ?, progress = ?, stage_message = ?, error_message = ?, updated_at = ?
         WHERE id = ?
-      `).run(status, Math.round(progress), stageMessage, errorMessage, now, projectId);
+      `, status, Math.round(progress), stageMessage, errorMessage, now, projectId).catch(() => {});
     } catch (e: any) {
       console.error('Failed to update longform project progress in DB:', e.message);
     }
@@ -135,7 +135,7 @@ export class LongformPipelineService {
    * 6. Generate 16:9 high-CTR thumbnail
    */
   static async runPipeline(projectId: string) {
-    const project = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId) as LongformProjectRecord | undefined;
+    const project = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', projectId);
     if (!project) return;
 
     const projectDir = path.join(CONFIG.STORAGE_DIR, `longform_${projectId}`);
@@ -293,11 +293,11 @@ export class LongformPipelineService {
         this.addLog(projectId, 'success', `🎬 AI Director created ${chapters.length} cohesive chapters: "${generatedTitle}"`);
 
         // Update DB with generated script outline, auto-discovered topic/title, and chapters
-        db.prepare(`
+        await db.run(`
           UPDATE longform_projects
           SET title = ?, topic = ?, chapters = ?, script_outline = ?, updated_at = ?
           WHERE id = ?
-        `).run(generatedTitle, generatedTitle, JSON.stringify(chapters), scriptOutline, new Date().toISOString(), projectId);
+        `, generatedTitle, generatedTitle, JSON.stringify(chapters), scriptOutline, new Date().toISOString(), projectId);
       }
 
       // ----------------------------------------------------------------------
@@ -377,12 +377,12 @@ export class LongformPipelineService {
         }
       }
 
-      db.prepare(`
+      await db.run(`
         UPDATE longform_projects
         SET status = 'completed', progress = 100, stage_message = 'Long-form documentary synthesized successfully!',
             actual_duration = ?, video_path = ?, thumbnail_path = ?, updated_at = ?
         WHERE id = ?
-      `).run(actualDuration, storedVideoPath, storedThumbPath, new Date().toISOString(), projectId);
+      `, actualDuration, storedVideoPath, storedThumbPath, new Date().toISOString(), projectId);
 
       this.addLog(projectId, 'success', `🏆 Full ${Math.round(actualDuration / 60)}m ${Math.round(actualDuration % 60)}s Long-Form Video ready for preview & upload!`);
 
@@ -855,7 +855,7 @@ Analyze all ${sources.length} videos and synthesize a complete 7-10 chapter cohe
    * Re-renders the longform video when user edits chapters (reorder, trim, rename) in UI
    */
   static async reRenderProject(projectId: string, customChapters: LongformChapter[]) {
-    const project = db.prepare('SELECT * FROM longform_projects WHERE id = ?').get(projectId) as LongformProjectRecord | undefined;
+    const project = await db.get<LongformProjectRecord>('SELECT * FROM longform_projects WHERE id = ?', projectId);
     if (!project) throw new Error('Project not found');
 
     const projectDir = path.join(CONFIG.STORAGE_DIR, `longform_${projectId}`);
@@ -887,11 +887,11 @@ Analyze all ${sources.length} videos and synthesize a complete 7-10 chapter cohe
     this.notifyProgress(projectId, 'rendering', 10, 'Re-rendering updated chapter timeline...');
 
     // Save updated chapters to DB
-    db.prepare(`
+    await db.run(`
       UPDATE longform_projects
       SET chapters = ?, updated_at = ?
       WHERE id = ?
-    `).run(JSON.stringify(customChapters), new Date().toISOString(), projectId);
+    `, JSON.stringify(customChapters), new Date().toISOString(), projectId);
 
     // Render segments
     const segmentPaths = await this.renderChapters(projectId, projectDir, sources, customChapters);
@@ -923,12 +923,12 @@ Analyze all ${sources.length} videos and synthesize a complete 7-10 chapter cohe
       }
     }
 
-    db.prepare(`
+    await db.run(`
       UPDATE longform_projects
       SET status = 'completed', progress = 100, stage_message = 'Re-render completed successfully!',
           actual_duration = ?, video_path = ?, updated_at = ?
       WHERE id = ?
-    `).run(actualDuration, storedVideoPath, new Date().toISOString(), projectId);
+    `, actualDuration, storedVideoPath, new Date().toISOString(), projectId);
 
     this.addLog(projectId, 'success', `🏆 Re-rendered master video (${Math.round(actualDuration / 60)}m ${Math.round(actualDuration % 60)}s)!`);
   }

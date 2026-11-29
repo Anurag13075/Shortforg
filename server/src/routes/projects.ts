@@ -13,15 +13,15 @@ export const projectsRouter = Router();
 /**
  * GET /api/projects - List all projects
  */
-projectsRouter.get('/', (_req: Request, res: Response) => {
+projectsRouter.get('/', async (_req: Request, res: Response) => {
   try {
-    const projects = db.prepare(`
+    const projects = await db.all(`
       SELECT p.*,
         (SELECT COUNT(*) FROM clips WHERE project_id = p.id) as clip_count,
         (SELECT COUNT(*) FROM clips WHERE project_id = p.id AND status = 'approved') as approved_count
       FROM projects p
       ORDER BY p.created_at DESC
-    `).all();
+    `);
 
     res.json({ success: true, data: projects });
   } catch (err: any) {
@@ -32,7 +32,7 @@ projectsRouter.get('/', (_req: Request, res: Response) => {
 /**
  * POST /api/projects/sync - Restore projects and clips from client vault (preserves data across container redeployments)
  */
-projectsRouter.post('/sync', (req: Request, res: Response) => {
+projectsRouter.post('/sync', async (req: Request, res: Response) => {
   const { projects, clips } = req.body;
   if (!Array.isArray(projects) || projects.length === 0) {
     return res.json({ success: true, synced: 0 });
@@ -44,12 +44,12 @@ projectsRouter.post('/sync', (req: Request, res: Response) => {
   for (const p of projects) {
     if (!p.id || !p.youtube_url) continue;
     try {
-      const existing = db.prepare('SELECT id FROM projects WHERE id = ?').get(p.id);
+      const existing = await db.get('SELECT id FROM projects WHERE id = ?', p.id);
       if (!existing) {
-        db.prepare(`
+        await db.run(`
           INSERT INTO projects (id, youtube_url, title, duration, source_video_path, status, progress, stage_message, error_message, niche, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
+        `,
           p.id,
           p.youtube_url,
           p.title || null,
@@ -75,19 +75,17 @@ projectsRouter.post('/sync', (req: Request, res: Response) => {
     for (const c of clips) {
       if (!c.id || !c.project_id) continue;
       try {
-        const existing = db.prepare('SELECT id, project_id, video_path FROM clips WHERE id = ?').get(c.id) as
-          | { id: string; project_id: string; video_path: string | null }
-          | undefined;
+        const existing = await db.get<{ id: string; project_id: string; video_path: string | null }>('SELECT id, project_id, video_path FROM clips WHERE id = ?', c.id);
 
         if (!existing) {
-          db.prepare(`
+          await db.run(`
             INSERT INTO clips (
               id, project_id, title, caption, hashtags, hook_line, virality_score, reason,
-              start_time, end_time, crop_offset_x, video_path, thumbnail_path, status,
+              start_time, end_time, duration, crop_offset_x, video_path, thumbnail_path, status,
               caption_preset, caption_active_color, caption_base_color, words_per_burst,
               assigned_channel_id, title_options, caption_options, layout, hook_overlay, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `).run(
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `,
             c.id,
             c.project_id,
             c.title,
@@ -98,6 +96,7 @@ projectsRouter.post('/sync', (req: Request, res: Response) => {
             c.reason || null,
             c.start_time || 0,
             c.end_time || 30,
+            c.duration || Math.max(1, (c.end_time || 30) - (c.start_time || 0)),
             c.crop_offset_x || 0,
             c.video_path || null,
             c.thumbnail_path || null,
@@ -115,15 +114,14 @@ projectsRouter.post('/sync', (req: Request, res: Response) => {
             c.updated_at || now
           );
         } else if (existing.project_id === 'restored' || !existing.video_path) {
-          // Upgrade dummy 'restored' clip created by /schedule/sync with full clip metadata
-          db.prepare(`
+          await db.run(`
             UPDATE clips SET
               project_id = ?, title = ?, caption = ?, hashtags = ?, hook_line = ?, virality_score = ?, reason = ?,
               start_time = ?, end_time = ?, crop_offset_x = ?, video_path = ?, thumbnail_path = ?,
               caption_preset = ?, caption_active_color = ?, caption_base_color = ?, words_per_burst = ?,
               assigned_channel_id = ?, title_options = ?, caption_options = ?, layout = ?, hook_overlay = ?, updated_at = ?
             WHERE id = ?
-          `).run(
+          `,
             c.project_id,
             c.title,
             c.caption || null,
@@ -169,14 +167,13 @@ projectsRouter.get('/:id/logs', (req: Request, res: Response) => {
 /**
  * POST /api/projects - Create a new project and kick off background processing
  */
-projectsRouter.post('/', (req: Request, res: Response) => {
+projectsRouter.post('/', async (req: Request, res: Response) => {
   const { youtubeUrl, niche } = req.body;
 
   if (!youtubeUrl || typeof youtubeUrl !== 'string' || !youtubeUrl.trim()) {
     return res.status(400).json({ success: false, error: 'youtubeUrl is required' });
   }
 
-  // Verify YouTube or direct video URL
   const cleanUrl = youtubeUrl.trim();
   const isYouTube = /(?:youtube\.com\/(?:watch\?v=|shorts\/|live\/)|youtu\.be\/)/i.test(cleanUrl);
   const isDirectVideo = /\.(mp4|mov|webm)(\?.*)?$/i.test(cleanUrl) || /^https?:\/\/.*(storage|download|video|media).*/i.test(cleanUrl);
@@ -189,19 +186,18 @@ projectsRouter.post('/', (req: Request, res: Response) => {
   const projectNiche = niche || 'high_energy';
 
   try {
-    db.prepare(`
+    await db.run(`
       INSERT INTO projects (id, youtube_url, niche, status, progress, stage_message, created_at, updated_at)
       VALUES (?, ?, ?, 'pending', 0, 'Project created. Initializing pipeline...', ?, ?)
-    `).run(projectId, cleanUrl, projectNiche, now, now);
+    `, projectId, cleanUrl, projectNiche, now, now);
 
-    // Launch pipeline in background asynchronously
     setImmediate(() => {
       PipelineService.runProjectPipeline(projectId).catch((err) => {
         console.error(`Background pipeline execution failed for ${projectId}:`, err);
       });
     });
 
-    const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as ProjectRecord;
+    const project = await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', projectId);
     res.status(201).json({ success: true, data: project });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -236,10 +232,10 @@ projectsRouter.post('/upload', async (req: Request, res: Response) => {
       const meta = await FFmpegService.getVideoMetadata(targetPath).catch(() => ({ duration: 0 }));
       const title = path.basename(cleanFilename, path.extname(cleanFilename)).replace(/[_]+/g, ' ').trim();
 
-      db.prepare(`
+      await db.run(`
         INSERT INTO projects (id, youtube_url, title, duration, source_video_path, status, progress, stage_message, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, 'pending', 0, 'Video uploaded. Initializing pipeline...', ?, ?)
-      `).run(projectId, `file://${cleanFilename}`, title || 'Uploaded Video', meta.duration || 0, targetPath, now, now);
+      `, projectId, `file://${cleanFilename}`, title || 'Uploaded Video', meta.duration || 0, targetPath, now, now);
 
       setImmediate(() => {
         PipelineService.runProjectPipeline(projectId).catch((err) => {
@@ -247,7 +243,7 @@ projectsRouter.post('/upload', async (req: Request, res: Response) => {
         });
       });
 
-      const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as ProjectRecord;
+      const project = await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', projectId);
       res.status(201).json({ success: true, data: project });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -258,15 +254,15 @@ projectsRouter.post('/upload', async (req: Request, res: Response) => {
 /**
  * GET /api/projects/:id - Get project details with all clips
  */
-projectsRouter.get('/:id', (req: Request, res: Response) => {
+projectsRouter.get('/:id', async (req: Request, res: Response) => {
   try {
     const projectId = String(req.params.id);
-    const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as ProjectRecord | undefined;
+    const project = await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', projectId);
     if (!project) {
       return res.status(404).json({ success: false, error: 'Project not found' });
     }
 
-    const clips = db.prepare(`
+    const clips = await db.all<ClipRecord>(`
       SELECT
         c.*,
         ch.title as assigned_channel_title,
@@ -275,7 +271,7 @@ projectsRouter.get('/:id', (req: Request, res: Response) => {
       LEFT JOIN channels ch ON c.assigned_channel_id = ch.id
       WHERE c.project_id = ?
       ORDER BY c.virality_score DESC, c.start_time ASC
-    `).all(projectId) as ClipRecord[];
+    `, projectId);
 
     res.json({
       success: true,
@@ -292,10 +288,10 @@ projectsRouter.get('/:id', (req: Request, res: Response) => {
 /**
  * GET /api/projects/:id/progress - Server-Sent Events (SSE) for live pipeline progress
  */
-projectsRouter.get('/:id/progress', (req: Request, res: Response) => {
+projectsRouter.get('/:id/progress', async (req: Request, res: Response) => {
   const projectId = String(req.params.id);
 
-  const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as ProjectRecord | undefined;
+  const project = await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', projectId);
   if (!project) {
     return res.status(404).json({ success: false, error: 'Project not found' });
   }
@@ -331,19 +327,19 @@ projectsRouter.get('/:id/progress', (req: Request, res: Response) => {
 /**
  * POST /api/projects/:id/retry - Retry pipeline execution for a failed project
  */
-projectsRouter.post('/:id/retry', (req: Request, res: Response) => {
+projectsRouter.post('/:id/retry', async (req: Request, res: Response) => {
   const projectId = String(req.params.id);
   try {
-    const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as ProjectRecord | undefined;
+    const project = await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', projectId);
     if (!project) {
       return res.status(404).json({ success: false, error: 'Project not found' });
     }
 
-    db.prepare(`
+    await db.run(`
       UPDATE projects
       SET status = 'pending', progress = 0, stage_message = 'Retrying pipeline...', error_message = NULL, updated_at = ?
       WHERE id = ?
-    `).run(new Date().toISOString(), projectId);
+    `, new Date().toISOString(), projectId);
 
     setImmediate(() => {
       PipelineService.runProjectPipeline(projectId).catch((err) => {
@@ -351,7 +347,7 @@ projectsRouter.post('/:id/retry', (req: Request, res: Response) => {
       });
     });
 
-    const updated = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as ProjectRecord;
+    const updated = await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', projectId);
     res.json({ success: true, data: updated });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -361,16 +357,15 @@ projectsRouter.post('/:id/retry', (req: Request, res: Response) => {
 /**
  * DELETE /api/projects/:id - Delete project and its files
  */
-projectsRouter.delete('/:id', (req: Request, res: Response) => {
+projectsRouter.delete('/:id', async (req: Request, res: Response) => {
   const projectId = String(req.params.id);
   try {
-    const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as ProjectRecord | undefined;
+    const project = await db.get<ProjectRecord>('SELECT * FROM projects WHERE id = ?', projectId);
     if (!project) {
       return res.status(404).json({ success: false, error: 'Project not found' });
     }
 
-    // Delete DB entries (foreign keys cascade will remove clips & queue)
-    db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
+    await db.run('DELETE FROM projects WHERE id = ?', projectId);
 
     // Delete project storage folder
     if (project.source_video_path) {

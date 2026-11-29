@@ -70,7 +70,7 @@ export class YouTubeService {
     const now = new Date().toISOString();
 
     // Check if channel already exists in DB
-    const existing = db.prepare('SELECT * FROM channels WHERE id = ?').get(channelId) as ChannelRecord | undefined;
+    const existing = await db.get<ChannelRecord>('SELECT * FROM channels WHERE id = ?', channelId);
 
     const refreshTokenToSave = tokens.refresh_token || existing?.refresh_token;
     if (!refreshTokenToSave) {
@@ -78,11 +78,11 @@ export class YouTubeService {
     }
 
     if (existing) {
-      db.prepare(`
+      await db.run(`
         UPDATE channels
         SET title = ?, avatar_url = ?, refresh_token = ?, access_token = ?, token_expiry = ?, status = 'active', updated_at = ?
         WHERE id = ?
-      `).run(
+      `,
         channelTitle,
         avatarUrl,
         refreshTokenToSave,
@@ -92,10 +92,10 @@ export class YouTubeService {
         channelId
       );
     } else {
-      db.prepare(`
+      await db.run(`
         INSERT INTO channels (id, title, avatar_url, refresh_token, access_token, token_expiry, status, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
-      `).run(
+      `,
         channelId,
         channelTitle,
         avatarUrl,
@@ -107,14 +107,14 @@ export class YouTubeService {
       );
     }
 
-    return db.prepare('SELECT * FROM channels WHERE id = ?').get(channelId) as ChannelRecord;
+    return (await db.get<ChannelRecord>('SELECT * FROM channels WHERE id = ?', channelId))!;
   }
 
   /**
    * Get an authorized OAuth2 client for a stored channel, refreshing the access token if needed
    */
   static async getAuthenticatedClient(channelId: string) {
-    const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(channelId) as ChannelRecord | undefined;
+    const channel = await db.get<ChannelRecord>('SELECT * FROM channels WHERE id = ?', channelId);
     if (!channel) {
       throw new Error(`Channel with ID ${channelId} not found in database`);
     }
@@ -129,7 +129,7 @@ export class YouTubeService {
     // Handle token refresh events automatically
     oauth2Client.on('tokens', (newTokens) => {
       const now = new Date().toISOString();
-      db.prepare(`
+      db.run(`
         UPDATE channels
         SET access_token = COALESCE(?, access_token),
             refresh_token = COALESCE(?, refresh_token),
@@ -137,26 +137,51 @@ export class YouTubeService {
             status = 'active',
             updated_at = ?
         WHERE id = ?
-      `).run(
+      `,
         newTokens.access_token || null,
         newTokens.refresh_token || null,
         newTokens.expiry_date || null,
         now,
         channelId
-      );
+      ).catch(() => {});
     });
 
     try {
-      
       await oauth2Client.getAccessToken();
     } catch (err: any) {
-   
-      db.prepare("UPDATE channels SET status = 'reconnect_needed', updated_at = ? WHERE id = ?")
-        .run(new Date().toISOString(), channelId);
+      await db.run("UPDATE channels SET status = 'reconnect_needed', updated_at = ? WHERE id = ?", new Date().toISOString(), channelId);
       throw new Error(`Channel ${channel.title} authentication failed: ${err.message}. Reconnect needed.`);
     }
 
     return oauth2Client;
+  }
+
+  /**
+   * Read back uploaded video privacyStatus from YouTube to catch unverified-API-project forced private status
+   */
+  static async verifyUploadedPrivacy(youtube: any, videoId: string, expected: string = 'public'): Promise<{ privacyStatus: string; forcedPrivate: boolean }> {
+    try {
+      const check = await youtube.videos.list({
+        part: ['status'],
+        id: [videoId]
+      });
+      const actual = check.data?.items?.[0]?.status?.privacyStatus || expected;
+      return {
+        privacyStatus: actual,
+        forcedPrivate: expected === 'public' && actual === 'private'
+      };
+    } catch {
+      return { privacyStatus: expected, forcedPrivate: false };
+    }
+  }
+
+  private static wrapUploadError(err: any): Error {
+    const msg = String(err?.message || err || '');
+    const reason = err?.errors?.[0]?.reason || err?.response?.data?.error?.errors?.[0]?.reason || '';
+    if (reason === 'quotaExceeded' || /quotaExceeded|exceeded.*quota/i.test(msg)) {
+      return new Error('YouTube daily API upload quota exceeded (quotaExceeded). Wait for daily quota reset (~midnight PT) or use a separate YouTube Data API project.');
+    }
+    return err instanceof Error ? err : new Error(msg);
   }
 
   /**
@@ -169,8 +194,9 @@ export class YouTubeService {
     title: string;
     caption?: string | null;
     hashtags?: string[] | null;
-  }): Promise<{ videoId: string; videoUrl: string }> {
-    const { channelId, videoPath, thumbnailPath, title, caption, hashtags } = params;
+    aiDisclosure?: boolean;
+  }): Promise<{ videoId: string; videoUrl: string; privacyStatus: string; forcedPrivate: boolean }> {
+    const { channelId, videoPath, thumbnailPath, title, caption, hashtags, aiDisclosure } = params;
 
     if (!fs.existsSync(videoPath)) {
       throw new Error(`Video file not found at: ${videoPath}`);
@@ -179,8 +205,6 @@ export class YouTubeService {
     const auth = await this.getAuthenticatedClient(channelId);
     const youtube = google.youtube({ version: 'v3', auth });
 
-    // Format title and description for Shorts
-    // Shorts are automatically identified by vertical aspect ratio + #shorts tag
     const tags = Array.isArray(hashtags) ? hashtags.map((h) => h.replace(/^#/, '')) : ['shorts'];
     if (!tags.includes('shorts')) tags.push('shorts');
 
@@ -188,40 +212,43 @@ export class YouTubeService {
     const shortTitle = title.includes('#Shorts') ? title : `${title} #Shorts`;
     const description = `${caption || title}\n\n${hashtagString}`;
 
-    // 1. Upload Video
     const videoFileSize = fs.statSync(videoPath).size;
-    const res: any = await (youtube.videos.insert as any)(
-      {
-        part: ['snippet', 'status'],
-        requestBody: {
-          snippet: {
-            title: shortTitle.substring(0, 100),
-            description,
-            tags,
-            categoryId: '22'
+    let res: any;
+    try {
+      res = await (youtube.videos.insert as any)(
+        {
+          part: ['snippet', 'status'],
+          requestBody: {
+            snippet: {
+              title: shortTitle.substring(0, 100),
+              description,
+              tags,
+              categoryId: '22'
+            },
+            status: {
+              privacyStatus: 'public',
+              selfDeclaredMadeForKids: false,
+              ...(aiDisclosure ? { containsSyntheticMedia: true } : {})
+            }
           },
-          status: {
-            privacyStatus: 'public', // public Short
-            selfDeclaredMadeForKids: false
+          media: {
+            body: fs.createReadStream(videoPath)
           }
         },
-        media: {
-          body: fs.createReadStream(videoPath)
+        {
+          maxBodyLength: videoFileSize + 1024 * 1024 * 10,
+          maxContentLength: videoFileSize + 1024 * 1024 * 10
         }
-      },
-      {
-        // Custom request configuration for file upload
-        maxBodyLength: videoFileSize + 1024 * 1024 * 10,
-        maxContentLength: videoFileSize + 1024 * 1024 * 10
-      }
-    );
+      );
+    } catch (err: any) {
+      throw this.wrapUploadError(err);
+    }
 
     const videoId = res.data.id;
     if (!videoId) {
       throw new Error('YouTube API did not return a video ID upon upload.');
     }
 
-    // 2. Upload Custom Thumbnail if provided
     if (thumbnailPath && fs.existsSync(thumbnailPath)) {
       try {
         await youtube.thumbnails.set({
@@ -233,13 +260,16 @@ export class YouTubeService {
         });
       } catch (thumbErr: any) {
         console.warn(`Could not upload custom thumbnail for video ${videoId}: ${thumbErr.message}`);
-        // Non-fatal: YouTube assigns an auto-generated thumbnail from the video
       }
     }
 
+    const privacyCheck = await this.verifyUploadedPrivacy(youtube, videoId, 'public');
+
     return {
       videoId,
-      videoUrl: `https://youtube.com/shorts/${videoId}`
+      videoUrl: `https://youtube.com/shorts/${videoId}`,
+      privacyStatus: privacyCheck.privacyStatus,
+      forcedPrivate: privacyCheck.forcedPrivate
     };
   }
 
@@ -253,8 +283,9 @@ export class YouTubeService {
     title: string;
     description: string;
     tags?: string[] | null;
-  }): Promise<{ videoId: string; videoUrl: string }> {
-    const { channelId, videoPath, thumbnailPath, title, description, tags } = params;
+    aiDisclosure?: boolean;
+  }): Promise<{ videoId: string; videoUrl: string; privacyStatus: string; forcedPrivate: boolean }> {
+    const { channelId, videoPath, thumbnailPath, title, description, tags, aiDisclosure } = params;
 
     if (!fs.existsSync(videoPath)) {
       throw new Error(`Video file not found at: ${videoPath}`);
@@ -269,38 +300,42 @@ export class YouTubeService {
 
     const videoFileSize = fs.statSync(videoPath).size;
 
-    // Upload Video
-    const res: any = await (youtube.videos.insert as any)(
-      {
-        part: ['snippet', 'status'],
-        requestBody: {
-          snippet: {
-            title: title.substring(0, 100),
-            description: description || title,
-            tags: finalTags,
-            categoryId: '20' // 20 = Gaming
+    let res: any;
+    try {
+      res = await (youtube.videos.insert as any)(
+        {
+          part: ['snippet', 'status'],
+          requestBody: {
+            snippet: {
+              title: title.substring(0, 100),
+              description: description || title,
+              tags: finalTags,
+              categoryId: '20'
+            },
+            status: {
+              privacyStatus: 'public',
+              selfDeclaredMadeForKids: false,
+              ...(aiDisclosure ? { containsSyntheticMedia: true } : {})
+            }
           },
-          status: {
-            privacyStatus: 'public',
-            selfDeclaredMadeForKids: false
+          media: {
+            body: fs.createReadStream(videoPath)
           }
         },
-        media: {
-          body: fs.createReadStream(videoPath)
+        {
+          maxBodyLength: videoFileSize + 1024 * 1024 * 25,
+          maxContentLength: videoFileSize + 1024 * 1024 * 25
         }
-      },
-      {
-        maxBodyLength: videoFileSize + 1024 * 1024 * 25,
-        maxContentLength: videoFileSize + 1024 * 1024 * 25
-      }
-    );
+      );
+    } catch (err: any) {
+      throw this.wrapUploadError(err);
+    }
 
     const videoId = res.data.id;
     if (!videoId) {
       throw new Error('YouTube API did not return a video ID upon long-form upload.');
     }
 
-    // Upload Custom 16:9 Thumbnail if provided
     if (thumbnailPath && fs.existsSync(thumbnailPath)) {
       try {
         await youtube.thumbnails.set({
@@ -315,9 +350,13 @@ export class YouTubeService {
       }
     }
 
+    const privacyCheck = await this.verifyUploadedPrivacy(youtube, videoId, 'public');
+
     return {
       videoId,
-      videoUrl: `https://youtube.com/watch?v=${videoId}`
+      videoUrl: `https://youtube.com/watch?v=${videoId}`,
+      privacyStatus: privacyCheck.privacyStatus,
+      forcedPrivate: privacyCheck.forcedPrivate
     };
   }
 }

@@ -8,9 +8,9 @@ export const scheduleRouter = Router();
 /**
  * GET /api/schedule - Get queue of scheduled, posting, posted, and failed clips
  */
-scheduleRouter.get('/', (_req: Request, res: Response) => {
+scheduleRouter.get('/', async (_req: Request, res: Response) => {
   try {
-    const queue = db.prepare(`
+    const queue = await db.all(`
       SELECT
         q.*,
         c.title as clip_title,
@@ -32,7 +32,7 @@ scheduleRouter.get('/', (_req: Request, res: Response) => {
           WHEN 'posted' THEN 4
         END,
         q.scheduled_time ASC
-    `).all();
+    `);
 
     res.json({ success: true, data: queue });
   } catch (err: any) {
@@ -43,40 +43,44 @@ scheduleRouter.get('/', (_req: Request, res: Response) => {
 /**
  * POST /api/schedule - Schedule a specific approved clip
  */
-scheduleRouter.post('/', (req: Request, res: Response) => {
-  const { clip_id, channel_id, scheduled_time } = req.body;
+scheduleRouter.post('/', async (req: Request, res: Response) => {
+  const { clip_id, channel_id, scheduled_time, ai_disclosure } = req.body;
 
   if (!clip_id || !channel_id || !scheduled_time) {
     return res.status(400).json({ success: false, error: 'clip_id, channel_id, and scheduled_time are required' });
   }
 
   // Validate clip
-  const clip = db.prepare('SELECT * FROM clips WHERE id = ?').get(clip_id) as ClipRecord | undefined;
+  const clip = await db.get<ClipRecord>('SELECT * FROM clips WHERE id = ?', clip_id);
   if (!clip) return res.status(404).json({ success: false, error: 'Clip not found' });
 
   // Validate channel
-  const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(channel_id) as ChannelRecord | undefined;
+  const channel = await db.get<ChannelRecord>('SELECT * FROM channels WHERE id = ?', channel_id);
   if (!channel) return res.status(404).json({ success: false, error: 'Channel not found' });
 
-  // Validate date
+  // Validate date & 07:00-22:00 IST / 3h spacing
   const dateObj = new Date(scheduled_time);
   if (isNaN(dateObj.getTime())) {
     return res.status(400).json({ success: false, error: 'Invalid scheduled_time format' });
+  }
+  const validation = await SchedulerService.validateScheduleSlot(channel_id, dateObj);
+  if (!validation.valid) {
+    return res.status(400).json({ success: false, error: validation.reason });
   }
 
   const id = uuidv4();
   const now = new Date().toISOString();
 
   try {
-    // Also mark clip as approved if it was draft
-    db.prepare("UPDATE clips SET status = 'approved', updated_at = ? WHERE id = ?").run(now, clip_id);
+    await db.transaction(async (tx) => {
+      await tx.run("UPDATE clips SET status = 'approved', updated_at = ? WHERE id = ?", now, clip_id);
+      await tx.run(`
+        INSERT INTO schedule_queue (id, clip_id, channel_id, scheduled_time, status, retry_count, ai_disclosure, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'scheduled', 0, ?, ?, ?)
+      `, id, clip_id, channel_id, dateObj.toISOString(), ai_disclosure ? 1 : 0, now, now);
+    });
 
-    db.prepare(`
-      INSERT INTO schedule_queue (id, clip_id, channel_id, scheduled_time, status, retry_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'scheduled', 0, ?, ?)
-    `).run(id, clip_id, channel_id, dateObj.toISOString(), now, now);
-
-    const created = db.prepare('SELECT * FROM schedule_queue WHERE id = ?').get(id);
+    const created = await db.get('SELECT * FROM schedule_queue WHERE id = ?', id);
     res.status(201).json({ success: true, data: created });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -87,20 +91,20 @@ scheduleRouter.post('/', (req: Request, res: Response) => {
  * POST /api/schedule/auto - Auto-schedule all approved clips (spread 1-2 per day)
  * Supports optional project_id filter to schedule from a specific project
  */
-scheduleRouter.post('/auto', (req: Request, res: Response) => {
+scheduleRouter.post('/auto', async (req: Request, res: Response) => {
   const { channel_id, clips_per_day, project_id } = req.body;
 
   if (!channel_id) {
     return res.status(400).json({ success: false, error: 'channel_id is required' });
   }
 
-  const channel = db.prepare('SELECT * FROM channels WHERE id = ?').get(channel_id);
+  const channel = await db.get('SELECT * FROM channels WHERE id = ?', channel_id);
   if (!channel) {
     return res.status(404).json({ success: false, error: 'Channel not found' });
   }
 
   try {
-    const result = SchedulerService.autoScheduleApproved(
+    const result = await SchedulerService.autoScheduleApproved(
       channel_id,
       clips_per_day ? parseInt(clips_per_day, 10) : 2,
       project_id
@@ -122,18 +126,18 @@ scheduleRouter.post('/:id/retry', async (req: Request, res: Response) => {
   const id = req.params.id;
 
   try {
-    const item = db.prepare(`
-      SELECT q.*, c.video_path, c.thumbnail_path, c.title as clip_title, c.caption, c.hashtags
-      FROM schedule_queue q
-      JOIN clips c ON q.clip_id = c.id
-      WHERE q.id = ?
-    `).get(id) as (QueueRecord & {
+    const item = await db.get<QueueRecord & {
       video_path: string;
       thumbnail_path: string | null;
       clip_title: string;
       caption: string | null;
       hashtags: string | null;
-    }) | undefined;
+    }>(`
+      SELECT q.*, c.video_path, c.thumbnail_path, c.title as clip_title, c.caption, c.hashtags
+      FROM schedule_queue q
+      JOIN clips c ON q.clip_id = c.id
+      WHERE q.id = ?
+    `, id);
 
     if (!item) {
       return res.status(404).json({ success: false, error: 'Queue item not found' });
@@ -141,8 +145,8 @@ scheduleRouter.post('/:id/retry', async (req: Request, res: Response) => {
 
     // Reset retry count and schedule immediately
     const now = new Date().toISOString();
-    db.prepare("UPDATE schedule_queue SET status = 'scheduled', scheduled_time = ?, retry_count = 0, error_message = null, updated_at = ? WHERE id = ?")
-      .run(now, now, id);
+    await db.run("UPDATE schedule_queue SET status = 'scheduled', scheduled_time = ?, retry_count = 0, error_message = null, updated_at = ? WHERE id = ?",
+      now, now, id);
 
     // Trigger process in background immediately
     setImmediate(() => {
@@ -158,7 +162,7 @@ scheduleRouter.post('/:id/retry', async (req: Request, res: Response) => {
 /**
  * POST /api/schedule/sync - Restore schedule queue from client vault across container redeployments
  */
-scheduleRouter.post('/sync', (req: Request, res: Response) => {
+scheduleRouter.post('/sync', async (req: Request, res: Response) => {
   const { queue } = req.body;
   if (!Array.isArray(queue) || queue.length === 0) {
     return res.json({ success: true, synced: 0 });
@@ -170,21 +174,21 @@ scheduleRouter.post('/sync', (req: Request, res: Response) => {
   for (const item of queue) {
     if (!item.id || !item.clip_id || !item.channel_id) continue;
     try {
-      const existing = db.prepare('SELECT id FROM schedule_queue WHERE id = ?').get(item.id);
+      const existing = await db.get('SELECT id FROM schedule_queue WHERE id = ?', item.id);
       if (!existing) {
         // Ensure dummy clip exists if missing so foreign key constraint passes
-        const clipExists = db.prepare('SELECT id FROM clips WHERE id = ?').get(item.clip_id);
+        const clipExists = await db.get('SELECT id FROM clips WHERE id = ?', item.clip_id);
         if (!clipExists) {
-          db.prepare(`
-            INSERT INTO clips (id, project_id, title, status, start_time, end_time, created_at, updated_at)
-            VALUES (?, 'restored', ?, 'approved', 0, 30, ?, ?)
-          `).run(item.clip_id, item.clip_title || 'Restored Clip', now, now);
+          await db.run(`
+            INSERT INTO clips (id, project_id, title, status, start_time, end_time, duration, created_at, updated_at)
+            VALUES (?, 'restored', ?, 'approved', 0, 30, 30, ?, ?)
+          `, item.clip_id, item.clip_title || 'Restored Clip', now, now);
         }
 
-        db.prepare(`
+        await db.run(`
           INSERT INTO schedule_queue (id, clip_id, channel_id, scheduled_time, status, youtube_video_id, retry_count, error_message, posted_at, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
+        `,
           item.id,
           item.clip_id,
           item.channel_id,
@@ -210,9 +214,9 @@ scheduleRouter.post('/sync', (req: Request, res: Response) => {
 /**
  * DELETE /api/schedule/:id - Cancel/remove from queue
  */
-scheduleRouter.delete('/:id', (req: Request, res: Response) => {
+scheduleRouter.delete('/:id', async (req: Request, res: Response) => {
   try {
-    db.prepare('DELETE FROM schedule_queue WHERE id = ?').run(req.params.id);
+    await db.run('DELETE FROM schedule_queue WHERE id = ?', req.params.id);
     res.json({ success: true, message: 'Queue item deleted' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });

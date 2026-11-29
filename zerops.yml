@@ -1,45 +1,72 @@
 # Zerops Recipe for ShortsForge
-# Full-stack Node.js + Vite Studio with native FFmpeg & SQLite persistence
+# Web service (Alpine Node.js 22) + Dedicated Remotion/FFmpeg Render Worker (Ubuntu Node.js 22)
 
 zerops:
   - setup: nodejs
     build:
       base: nodejs@22
       buildCommands:
-        # Build server (TypeScript -> server/dist)
         - cd server && pnpm install && pnpm run build
-        # Build client (Vite -> client/dist)
         - cd client && pnpm install && pnpm run build
       deployFiles:
         - server/dist
         - server/fonts
         - server/package.json
         - server/node_modules
+        - server/src/remotion
         - client/dist
+        - assets
         - package.json
-
     run:
       base: nodejs@22
+      minContainers: 1
+      maxContainers: 1
       prepareCommands:
-        # Install FFmpeg, fonts, gcompat, python3, pip, and pure-Python yt-dlp with EJS solver natively on Alpine
         - apk add --no-cache ffmpeg ttf-dejavu fontconfig python3 py3-pip gcompat curl ca-certificates || true
         - mkdir -p /usr/share/fonts/truetype/custom && cp server/fonts/*.ttf /usr/share/fonts/truetype/custom/ 2>/dev/null || true
         - fc-cache -f 2>/dev/null || true
-        - python3 -m pip install --no-cache-dir --break-system-packages -U yt-dlp yt-dlp-ejs edge-tts || pip3 install --no-cache-dir -U yt-dlp yt-dlp-ejs edge-tts || apk add --no-cache yt-dlp || true
+        - python3 -m pip install --no-cache-dir --break-system-packages -U "yt-dlp==2025.12.8" yt-dlp-ejs edge-tts || pip3 install --no-cache-dir -U "yt-dlp==2025.12.8" yt-dlp-ejs edge-tts || apk add --no-cache yt-dlp || true
       start: node server/dist/index.js
-      volume:
-        hostname: storage
-        mountPath: /mnt/storage
-        readOnly: false
       ports:
         - port: 3001
           httpSupport: true
       envVariables:
         NODE_ENV: production
         PORT: 3001
-        STORAGE_DIR: /mnt/storage/videos
-        DATA_DIR: /mnt/storage/data
-        DB_PATH: /mnt/storage/data/shortsforge.db
+        RENDER_MODE: local
+        DATABASE_URL: ${db_connectionString}
+        S3_ENDPOINT: ${s3_apiUrl}
+        S3_ACCESS_KEY_ID: ${s3_accessKeyId}
+        S3_SECRET_ACCESS_KEY: ${s3_secretAccessKey}
+        S3_BUCKET: ${s3_bucketName}
+
+  - setup: worker
+    build:
+      base: ubuntu/nodejs@22
+      buildCommands:
+        - cd server && pnpm install && pnpm run build
+      deployFiles:
+        - server/dist
+        - server/fonts
+        - server/package.json
+        - server/node_modules
+        - server/src/remotion
+        - assets
+        - package.json
+    run:
+      base: ubuntu/nodejs@22
+      minContainers: 1
+      maxContainers: 1
+      prepareCommands:
+        - apt-get update && apt-get install -y --no-install-recommends ffmpeg fontconfig python3 python3-pip curl ca-certificates libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || true
+        - mkdir -p /usr/share/fonts/truetype/custom && cp server/fonts/*.ttf /usr/share/fonts/truetype/custom/ 2>/dev/null || true
+        - fc-cache -f 2>/dev/null || true
+        - python3 -m pip install --no-cache-dir --break-system-packages -U "yt-dlp==2025.12.8" yt-dlp-ejs edge-tts || true
+        - cd server && npx remotion browser ensure || true
+      start: node server/dist/worker.js
+      envVariables:
+        NODE_ENV: production
+        RENDER_MODE: remote
         DATABASE_URL: ${db_connectionString}
         S3_ENDPOINT: ${s3_apiUrl}
         S3_ACCESS_KEY_ID: ${s3_accessKeyId}

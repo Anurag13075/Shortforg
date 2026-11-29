@@ -52,10 +52,12 @@ export function snapToSentenceBoundaries(
 
   let foundSentenceStart = false;
 
-  // Search backward first for natural beginning
+  const isLeadingConjunction = (word: string) => /^(and|but|so|because)[,.!?]*$/i.test(word.trim());
+
+  // Search backward first for natural beginning (never starting on and/but/so/because)
   for (let i = startIdx; i >= 0 && words[i].start >= startSearchMin; i--) {
     if (i === 0) {
-      bestStartIdx = 0;
+      bestStartIdx = isLeadingConjunction(words[0].word) && words.length > 1 ? 1 : 0;
       foundSentenceStart = true;
       break;
     }
@@ -64,7 +66,7 @@ export function snapToSentenceBoundaries(
     const prevEndsWithPunct = /[.?!]$/.test(prevWord.word.trim());
     const pauseBefore = currWord.start - prevWord.end;
 
-    if (prevEndsWithPunct || pauseBefore >= 0.35) {
+    if ((prevEndsWithPunct || pauseBefore >= 0.35) && !isLeadingConjunction(currWord.word)) {
       bestStartIdx = i;
       foundSentenceStart = true;
       break;
@@ -77,13 +79,17 @@ export function snapToSentenceBoundaries(
       if (i > 0) {
         const prevWord = words[i - 1];
         const currWord = words[i];
-        if (/[.?!]$/.test(prevWord.word.trim()) || (currWord.start - prevWord.end) >= 0.35) {
+        if (([/[.?!]$/.test(prevWord.word.trim()) || (currWord.start - prevWord.end) >= 0.35].some(Boolean)) && !isLeadingConjunction(currWord.word)) {
           bestStartIdx = i;
           foundSentenceStart = true;
           break;
         }
       }
     }
+  }
+
+  while (bestStartIdx < words.length - 1 && isLeadingConjunction(words[bestStartIdx].word)) {
+    bestStartIdx++;
   }
 
   // Pre-roll by 0.15s so the opening consonant is never clipped
@@ -152,8 +158,8 @@ export function snapToSentenceBoundaries(
     bestEndIdx = endIdx;
   }
 
-  // Add 0.55s audio tail padding so the last word and sentence naturally reverberates (eliminates abrupt cuts)
-  let snappedEnd = words[bestEndIdx].end + 0.55;
+  // Add 0.30s audio tail padding so the last word and sentence naturally finish
+  let snappedEnd = words[bestEndIdx].end + 0.30;
   snappedEnd = Math.min(videoDuration, snappedEnd);
 
   // Enforce bounds
