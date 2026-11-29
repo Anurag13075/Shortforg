@@ -270,17 +270,57 @@ Generate 10 distinct, high-intent candidates.`;
 
         const isYouTube = /(?:youtube\.com|youtu\.be)/i.test(url);
         if (isYouTube) {
-          // Download AUDIO ONLY, transcribe with Groq Whisper, then delete audio immediately (no video file kept!)
+          // Try YouTube captions first (fast, no video file), then audio-only Whisper fallback
           try {
             const cmd = await ensureYtDlpBinary();
             const env = getYtDlpEnv();
-            const audioOut = path.join(tmpDir, `yt_audio_${Date.now()}.mp3`);
             const cookiePath = path.join(CONFIG.STORAGE_DIR, 'cookies.txt');
             const cookieArgs = fs.existsSync(cookiePath) ? ['--cookies', cookiePath] : [];
+            const baseYtArgs = [
+              ...cookieArgs,
+              '--no-playlist',
+              '--js-runtimes', `node:${process.execPath}`,
+              '--remote-components', 'ejs:github'
+            ];
 
+            // 1. Try subtitles/auto-captions first
+            const subPrefix = path.join(tmpDir, `yt_sub_${Date.now()}`);
+            await new Promise<void>((resolve) => {
+              const child = spawn(cmd, [
+                ...baseYtArgs,
+                '--skip-download',
+                '--write-sub',
+                '--write-auto-sub',
+                '--sub-lang', 'en,en-US,en-GB',
+                '--sub-format', 'vtt',
+                '-o', subPrefix,
+                url
+              ], { env });
+              const timer = setTimeout(() => { try { child.kill(); } catch {} resolve(); }, 25000);
+              child.on('close', () => { clearTimeout(timer); resolve(); });
+              child.on('error', () => { clearTimeout(timer); resolve(); });
+            });
+
+            const vttFile = fs.readdirSync(tmpDir).find((f) => f.startsWith(path.basename(subPrefix)) && f.endsWith('.vtt'));
+            if (vttFile) {
+              const rawVtt = fs.readFileSync(path.join(tmpDir, vttFile), 'utf-8');
+              const cleanText = rawVtt
+                .replace(/^WEBVTT[\s\S]*?\n\n/m, '')
+                .replace(/\d{2}:\d{2}:\d{2}\.\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}\.\d{3}.*/g, '')
+                .replace(/<[^>]+>/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (cleanText.length > 40) {
+                gatheredSources.push({ sourceUrl: url, text: cleanText.slice(0, 14000) });
+                continue;
+              }
+            }
+
+            // 2. Fallback: audio-only download + Groq Whisper (delete audio immediately)
+            const audioOut = path.join(tmpDir, `yt_audio_${Date.now()}.mp3`);
             await new Promise<void>((resolve, reject) => {
               const child = spawn(cmd, [
-                ...cookieArgs,
+                ...baseYtArgs,
                 '--extract-audio',
                 '--audio-format', 'mp3',
                 '--audio-quality', '5',
@@ -295,22 +335,28 @@ Generate 10 distinct, high-intent candidates.`;
             if (fs.existsSync(audioOut)) {
               const tr = await transcribeAudio(audioOut);
               try { fs.unlinkSync(audioOut); } catch {}
-              gatheredSources.push({ sourceUrl: url, text: tr.text.slice(0, 14000) });
+              if (tr.text && tr.text.trim().length > 20) {
+                gatheredSources.push({ sourceUrl: url, text: tr.text.slice(0, 14000) });
+              }
             }
           } catch (err: any) {
-            throw new Error(`Failed to extract research transcript from ${url}: ${err.message}`);
+            console.warn(`YouTube research warning for ${url}:`, err.message);
           }
         } else {
-          const page = await axios.get(url, { timeout: 12000, headers: { 'User-Agent': 'Mozilla/5.0' } });
-          const stripped = String(page.data || '')
-            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-            .replace(/<[^>]+>/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 12000);
-          if (stripped.length > 50) {
-            gatheredSources.push({ sourceUrl: url, text: stripped });
+          try {
+            const page = await axios.get(url, { timeout: 12000, headers: { 'User-Agent': 'Mozilla/5.0' } });
+            const stripped = String(page.data || '')
+              .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+              .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+              .replace(/<[^>]+>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 12000);
+            if (stripped.length > 50) {
+              gatheredSources.push({ sourceUrl: url, text: stripped });
+            }
+          } catch (err: any) {
+            console.warn(`Article fetch warning for ${url}:`, err.message);
           }
         }
       }
