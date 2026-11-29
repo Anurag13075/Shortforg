@@ -6,7 +6,7 @@ zerops:
     build:
       base: nodejs@22
       buildCommands:
-        - corepack enable || npm install -g pnpm
+        - npm install -g pnpm@10.29.3
         - cd server && pnpm install --no-frozen-lockfile && pnpm run build
         - cd client && pnpm install --no-frozen-lockfile && pnpm run build
       deployFiles:
@@ -45,7 +45,7 @@ zerops:
     build:
       base: ubuntu/nodejs@22
       buildCommands:
-        - corepack enable || npm install -g pnpm
+        - npm install -g pnpm@10.29.3
         - cd server && pnpm install --no-frozen-lockfile && pnpm run build
       deployFiles:
         - server/dist
