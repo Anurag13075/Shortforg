@@ -136,7 +136,7 @@ export async function ensureYtDlpBinary(): Promise<string> {
   }
 
   // 3. Check standard Linux / PATH locations
-  const standardPaths = ['/usr/local/bin/yt-dlp', '/usr/bin/yt-dlp'];
+  const standardPaths = ['/home/zerops/.local/bin/yt-dlp', '/usr/local/bin/yt-dlp', '/usr/bin/yt-dlp'];
   for (const p of standardPaths) {
     if (fs.existsSync(p) && isValidYtDlpCommand(p)) {
       cachedYtDlpPath = p;
