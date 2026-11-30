@@ -157,33 +157,47 @@ export class ScriptStudioService {
     const models = Array.from(
       new Set(
         (useLongformModel
-          ? [longformModel || 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'meta-llama/llama-4-scout-17b-16e-instruct']
-          : [fastModel, 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'meta-llama/llama-4-scout-17b-16e-instruct']
+          ? [longformModel || 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b']
+          : [fastModel, 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b']
         ).filter(Boolean)
       )
     );
 
     const errors: string[] = [];
     for (const model of models) {
-      try {
-        const completion = await groq.chat.completions.create({
-          model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-          ],
-          ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
-          max_tokens: 4096,
-          temperature: 0.4
-        });
-        const content = completion?.choices?.[0]?.message?.content;
-        if (content) return jsonMode ? extractJsonString(content) : content;
-      } catch (err: any) {
-        const msg = err?.message || String(err);
-        errors.push(`${model}: ${msg}`);
-        console.warn(`LLM model ${model} failed:`, msg);
-        if (/429|rate.?limit/i.test(msg)) {
-          await new Promise((r) => setTimeout(r, 2500));
+      const useJsonObj = jsonMode && !model.includes('gpt-oss');
+      const maxTokens = model.includes('qwen') ? 900 : 2400;
+      const attemptModes = useJsonObj ? [true, false] : [false];
+
+      for (const withResponseFormat of attemptModes) {
+        try {
+          const completion = await groq.chat.completions.create({
+            model,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt }
+            ],
+            ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
+            max_tokens: maxTokens,
+            temperature: 0.4
+          });
+          const content = completion?.choices?.[0]?.message?.content;
+          if (content) {
+            if (!jsonMode) return content;
+            const extracted = extractJsonString(content);
+            JSON.parse(extracted);
+            return extracted;
+          }
+        } catch (err: any) {
+          const msg = err?.message || String(err);
+          errors.push(`${model}: ${msg}`);
+          console.warn(`LLM model ${model} failed:`, msg);
+          if (/429|rate.?limit/i.test(msg)) {
+            await new Promise((r) => setTimeout(r, 2500));
+          }
+          if (!/json_validate_failed/i.test(msg)) {
+            break;
+          }
         }
       }
     }
