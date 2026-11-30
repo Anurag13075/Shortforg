@@ -5,7 +5,7 @@ import path from 'path';
 import { CONFIG } from '../config.js';
 import { FFmpegService } from './ffmpeg.js';
 import { transcribeAudio } from './transcriber.js';
-import { NarratorService } from './narrator.js';
+import { NarratorService, NARRATOR_VOICES } from './narrator.js';
 import type { ScriptBeat } from './scriptStudio.js';
 
 export interface AudioLicenseEntry {
@@ -147,35 +147,46 @@ export class AudioLibraryService {
     const segMp3s: string[] = [];
     const elevenLabsKey = CONFIG.ELEVENLABS_API_KEY;
     const elevenLabsModel = (process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2').trim();
-    const useElevenLabs = voiceProvider === 'elevenlabs' && Boolean(elevenLabsKey);
+    const useElevenLabs = Boolean(elevenLabsKey) && (voiceProvider === 'elevenlabs' || voiceProvider === 'edge_tts');
+    const resolvedElevenId = NARRATOR_VOICES[voiceId]?.elevenLabsId || (/^[a-zA-Z0-9]{15,}$/.test(voiceId) ? voiceId : 'pNInz6obpgDQGcFmaJgB');
 
     for (let i = 0; i < paragraphs.length; i++) {
       const text = paragraphs[i].trim();
       if (!text) continue;
       const segPath = path.join(workDir, `para_${previewOnly ? 'prev_' : ''}${i}.mp3`);
 
+      let synthesized = false;
       if (useElevenLabs) {
-        const res = await axios.post(
-          `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`,
-          {
-            text,
-            model_id: elevenLabsModel,
-            previous_text: i > 0 ? paragraphs[i - 1].slice(-300) : undefined,
-            next_text: i + 1 < paragraphs.length ? paragraphs[i + 1].slice(0, 300) : undefined,
-            voice_settings: { stability: 0.5, similarity_boost: 0.78 }
-          },
-          {
-            headers: {
-              'xi-api-key': elevenLabsKey,
-              'Content-Type': 'application/json',
-              Accept: 'audio/mpeg'
+        try {
+          const res = await axios.post(
+            `https://api.elevenlabs.io/v1/text-to-speech/${resolvedElevenId}`,
+            {
+              text,
+              model_id: elevenLabsModel,
+              previous_text: i > 0 ? paragraphs[i - 1].slice(-300) : undefined,
+              next_text: i + 1 < paragraphs.length ? paragraphs[i + 1].slice(0, 300) : undefined,
+              voice_settings: { stability: 0.5, similarity_boost: 0.78 }
             },
-            responseType: 'arraybuffer',
-            timeout: 45000
+            {
+              headers: {
+                'xi-api-key': elevenLabsKey,
+                'Content-Type': 'application/json',
+                Accept: 'audio/mpeg'
+              },
+              responseType: 'arraybuffer',
+              timeout: 45000
+            }
+          );
+          fs.writeFileSync(segPath, Buffer.from(res.data));
+          if (fs.existsSync(segPath) && fs.statSync(segPath).size > 500) {
+            synthesized = true;
           }
-        );
-        fs.writeFileSync(segPath, Buffer.from(res.data));
-      } else {
+        } catch (err: any) {
+          console.warn(`ElevenLabs TTS failed on paragraph ${i + 1}, falling back to edge-tts:`, err?.message || err);
+        }
+      }
+
+      if (!synthesized) {
         const tts = await NarratorService.synthesizeSpeech(text, segPath, voiceId);
         if (!tts) {
           throw new Error(`TTS synthesis failed on paragraph ${i + 1}. Ensure edge-tts or ELEVENLABS_API_KEY is available.`);

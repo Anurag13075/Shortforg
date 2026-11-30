@@ -86,6 +86,10 @@ export class NarratorService {
       {
         bin: 'edge-tts',
         args: ['--voice', voiceCfg.edgeVoice, '--rate=+4%', '--text', cleanText, '--write-media', outputMp3Path]
+      },
+      {
+        bin: '/home/zerops/.local/bin/edge-tts',
+        args: ['--voice', voiceCfg.edgeVoice, '--rate=+4%', '--text', cleanText, '--write-media', outputMp3Path]
       }
     ];
 
