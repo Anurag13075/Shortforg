@@ -152,18 +152,18 @@ export class ScriptStudioService {
       throw new Error('GROQ_API_KEY is missing in environment variables.');
     }
 
-    const groq = new Groq({ apiKey: groqKey, timeout: 35000, maxRetries: 1 });
-    const fastModel = (process.env.FAST_MODEL || 'llama-3.3-70b-versatile').trim();
+    const groq = new Groq({ apiKey: groqKey, timeout: 40000, maxRetries: 1 });
+    const fastModel = (process.env.FAST_MODEL || 'openai/gpt-oss-120b').trim();
     const models = Array.from(
       new Set(
         (useLongformModel
-          ? [longformModel || 'llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant']
-          : [fastModel, 'llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant']
+          ? [longformModel || 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'meta-llama/llama-4-scout-17b-16e-instruct']
+          : [fastModel, 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b', 'meta-llama/llama-4-scout-17b-16e-instruct']
         ).filter(Boolean)
       )
     );
 
-    let lastErr: any;
+    const errors: string[] = [];
     for (const model of models) {
       try {
         const completion = await groq.chat.completions.create({
@@ -179,11 +179,15 @@ export class ScriptStudioService {
         const content = completion?.choices?.[0]?.message?.content;
         if (content) return jsonMode ? extractJsonString(content) : content;
       } catch (err: any) {
-        lastErr = err;
-        console.warn(`LLM model ${model} failed:`, err?.message || err);
+        const msg = err?.message || String(err);
+        errors.push(`${model}: ${msg}`);
+        console.warn(`LLM model ${model} failed:`, msg);
+        if (/429|rate.?limit/i.test(msg)) {
+          await new Promise((r) => setTimeout(r, 2500));
+        }
       }
     }
-    throw new Error(`LLM call failed: ${lastErr?.message || 'All candidate models failed'}`);
+    throw new Error(`LLM call failed: ${errors.join(' | ') || 'All candidate models failed'}`);
   }
 
   private static async fetchYouTubeAutocomplete(topic: string): Promise<string[]> {
