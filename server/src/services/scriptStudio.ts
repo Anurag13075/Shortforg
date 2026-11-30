@@ -120,6 +120,26 @@ function extractJsonString(raw: string): string {
   return trimmed;
 }
 
+function tryParseOrRepairJson(raw: string): string {
+  const extracted = extractJsonString(raw);
+  try {
+    JSON.parse(extracted);
+    return extracted;
+  } catch {
+    // Salvage truncated {"beats": [ ... ]} responses if model clipped near token limit
+    const beatsIdx = extracted.indexOf('"beats"');
+    if (beatsIdx !== -1) {
+      const lastCompleteObj = extracted.lastIndexOf('},');
+      if (lastCompleteObj > beatsIdx) {
+        const repaired = `${extracted.slice(0, lastCompleteObj + 1)}]}`;
+        JSON.parse(repaired);
+        return repaired;
+      }
+    }
+    throw new Error('Invalid JSON from LLM');
+  }
+}
+
 export class ScriptStudioService {
   private static async callLLM(systemPrompt: string, userPrompt: string, useLongformModel = false, jsonMode = true): Promise<string> {
     const groqKey = CONFIG.GROQ_API_KEY;
@@ -157,8 +177,8 @@ export class ScriptStudioService {
     const models = Array.from(
       new Set(
         (useLongformModel
-          ? [longformModel || 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b']
-          : [fastModel, 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b']
+          ? ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', longformModel, 'qwen/qwen3.8-27b']
+          : ['openai/gpt-oss-120b', fastModel, 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b']
         ).filter(Boolean)
       )
     );
@@ -166,7 +186,7 @@ export class ScriptStudioService {
     const errors: string[] = [];
     for (const model of models) {
       const useJsonObj = jsonMode && !model.includes('gpt-oss');
-      const maxTokens = model.includes('qwen') ? 900 : 2400;
+      const maxTokens = model.includes('qwen') ? 950 : 2400;
       const attemptModes = useJsonObj ? [true, false] : [false];
 
       for (const withResponseFormat of attemptModes) {
@@ -174,7 +194,7 @@ export class ScriptStudioService {
           const completion = await groq.chat.completions.create({
             model,
             messages: [
-              { role: 'system', content: systemPrompt },
+              { role: 'system', content: jsonMode ? `${systemPrompt}\nRespond with ONLY valid JSON.` : systemPrompt },
               { role: 'user', content: userPrompt }
             ],
             ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
@@ -184,9 +204,7 @@ export class ScriptStudioService {
           const content = completion?.choices?.[0]?.message?.content;
           if (content) {
             if (!jsonMode) return content;
-            const extracted = extractJsonString(content);
-            JSON.parse(extracted);
-            return extracted;
+            return tryParseOrRepairJson(content);
           }
         } catch (err: any) {
           const msg = err?.message || String(err);
@@ -682,7 +700,7 @@ Rules:
 - NEVER claim to be a human expert giving health, legal, financial, or political advice.
 - Weave in the assigned "My Take" in first person ("I think...", "Here is my take...") if provided.
 - Every factual sentence MUST reference its matching factIds (e.g. ["F1"]).
-- Break into beats of 2.5 to 6 seconds each (~8-18 words per beat).
+- Break into 6 to 8 concise beats of 3 to 6 seconds each (~12-22 words per beat).
 - Allowed visual types: ${allowedVisualTypes.join(', ')}. NEVER use the same visual type twice in a row.
 - Use "gta_image" (with a specific query like "GTA 6 Vice City beach trailer", "GTA 6 Lucia Jason", "GTA 6 Leonida map") for ~30% of beats so real GTA 6 / topic screenshots appear!
 - Use "ai_still" (with a vivid cinematic prompt) for ~15% of beats, "pexels_video" (concrete 2-4 word motion query like "miami neon night", "sports car highway") for ~20% of beats, and motion cards ("stat_card", "timeline", "comparison", "list_reveal", "location_card", "quote_card") for the rest.
