@@ -45,8 +45,8 @@ const AmbientBackdrop: React.FC<{ accent: string; secondary: string; bg: string 
   );
 };
 
-const ChapterTitleCard: React.FC<{ title: string; subtitle?: string; accent: string; secondary: string; bg: string }> = ({
-  title, subtitle, accent, secondary, bg
+const ChapterTitleCard: React.FC<{ title: string; subtitle?: string; accent: string; secondary: string; bg: string; hasMedia?: boolean }> = ({
+  title, subtitle, accent, secondary, bg, hasMedia
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -56,7 +56,7 @@ const ChapterTitleCard: React.FC<{ title: string; subtitle?: string; accent: str
 
   return (
     <AbsoluteFill style={{ justifyContent: 'center', alignItems: 'center', padding: 120, opacity }}>
-      <AmbientBackdrop accent={accent} secondary={secondary} bg={bg} />
+      {!hasMedia && <AmbientBackdrop accent={accent} secondary={secondary} bg={bg} />}
       <div style={{ position: 'relative', transform: `scale(${0.92 + scale * 0.08})`, textAlign: 'center', maxWidth: 1420 }}>
         {subtitle && (
           <div style={{ display: 'inline-block', padding: '10px 28px', borderRadius: 999, background: `${accent}20`, border: `2px solid ${accent}`, color: accent, fontSize: 26, fontWeight: 800, letterSpacing: 4, marginBottom: 26, boxShadow: `0 0 32px ${accent}33` }}>
@@ -276,6 +276,7 @@ const BeatScene: React.FC<{
   const fadeIn = interpolate(frame, [0, 6], [0.65, 1], { extrapolateRight: 'clamp' });
   const label = beat.visual.onScreenText || beat.chapterTitle;
   const hasVideo = Boolean(beat.visual.localVideoUrl);
+  const hasMedia = hasVideo || Boolean(beat.visual.localImageUrl);
 
   return (
     <AbsoluteFill style={{ opacity: fadeIn }}>
@@ -292,13 +293,13 @@ const BeatScene: React.FC<{
 
       {!hasVideo && beat.visual.localImageUrl && (
         <AbsoluteFill style={{ transform: `scale(${zoom})` }}>
-          <Img src={beat.visual.localImageUrl} style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'brightness(0.72)' }} />
-          <AbsoluteFill style={{ background: 'linear-gradient(180deg, rgba(6,6,12,0.35) 0%, rgba(6,6,12,0.78) 100%)' }} />
+          <Img src={beat.visual.localImageUrl} style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'brightness(0.72) contrast(1.06)' }} />
+          <AbsoluteFill style={{ background: 'linear-gradient(180deg, rgba(6,6,12,0.38) 0%, rgba(6,6,12,0.15) 45%, rgba(6,6,12,0.82) 100%)' }} />
         </AbsoluteFill>
       )}
 
       {beat.visual.type === 'chapter_title' ? (
-        <ChapterTitleCard title={label} subtitle={beat.chapterTitle} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
+        <ChapterTitleCard title={label} subtitle={beat.chapterTitle} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasMedia={hasMedia} />
       ) : beat.visual.type === 'stat_card' ? (
         <StatCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
       ) : beat.visual.type === 'timeline' ? (
@@ -306,12 +307,12 @@ const BeatScene: React.FC<{
       ) : beat.visual.type === 'comparison' ? (
         <ComparisonCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
       ) : beat.visual.type === 'location_card' ? (
-        <LocationCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasVideo={hasVideo} />
+        <LocationCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasVideo={hasMedia} />
       ) : beat.visual.type === 'list_reveal' ? (
         <ListRevealCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
       ) : beat.visual.type === 'quote_card' ? (
-        <QuoteCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasVideo={hasVideo} />
-      ) : !hasVideo && !beat.visual.localImageUrl ? (
+        <QuoteCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasVideo={hasMedia} />
+      ) : !hasMedia ? (
         <ChapterTitleCard title={label} subtitle={title} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
       ) : null}
 

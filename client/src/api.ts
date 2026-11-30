@@ -581,6 +581,8 @@ export const api = {
     request<any>(`/api/script-studio/${id}/voice-preview`, { method: 'POST', body: JSON.stringify({ voiceProvider, voiceId }) }),
   startScriptRender: (id: string) =>
     request<any>(`/api/script-studio/${id}/render`, { method: 'POST' }),
+  cancelScriptJob: (id: string) =>
+    request<any>(`/api/script-studio/${id}/cancel`, { method: 'POST' }),
   getScriptVideoUrl: (id: string) => `/api/script-studio/${id}/video`,
   recordRetentionLesson: (id: string, dropTimestamp: number, notes: string) =>
     request<any>(`/api/script-studio/${id}/learn`, { method: 'POST', body: JSON.stringify({ dropTimestamp, notes }) }),

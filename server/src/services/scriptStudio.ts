@@ -29,7 +29,7 @@ export interface ScriptBeat {
   chapterTitle: string;
   text: string;
   visual: {
-    type: 'stat_card' | 'timeline' | 'comparison' | 'location_card' | 'list_reveal' | 'quote_card' | 'chapter_title' | 'pexels_video' | 'ai_still' | 'user_asset' | 'game_clip';
+    type: 'stat_card' | 'timeline' | 'comparison' | 'location_card' | 'list_reveal' | 'quote_card' | 'chapter_title' | 'pexels_video' | 'ai_still' | 'gta_image' | 'user_asset' | 'game_clip';
     query?: string;
     prompt?: string;
     onScreenText?: string;
@@ -108,6 +108,18 @@ export function scoreStructureSimilarity(sigA: string, sigB: string): number {
   return Number(score.toFixed(2));
 }
 
+function extractJsonString(raw: string): string {
+  const trimmed = raw.trim();
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch?.[1]) return fenceMatch[1].trim();
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+
 export class ScriptStudioService {
   private static async callLLM(systemPrompt: string, userPrompt: string, useLongformModel = false, jsonMode = true): Promise<string> {
     const groqKey = CONFIG.GROQ_API_KEY;
@@ -129,22 +141,27 @@ export class ScriptStudioService {
             'anthropic-version': '2023-06-01',
             'content-type': 'application/json'
           },
-          timeout: 60000
+          timeout: 45000
         }
       );
       const text = res.data?.content?.[0]?.text;
-      if (text) return text;
+      if (text) return jsonMode ? extractJsonString(text) : text;
     }
 
     if (!groqKey) {
       throw new Error('GROQ_API_KEY is missing in environment variables.');
     }
 
-    const groq = new Groq({ apiKey: groqKey });
-    const fastModel = (process.env.FAST_MODEL || 'openai/gpt-oss-120b').trim();
-    const models = useLongformModel
-      ? [longformModel || 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'].filter(Boolean)
-      : [fastModel, 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'];
+    const groq = new Groq({ apiKey: groqKey, timeout: 35000, maxRetries: 1 });
+    const fastModel = (process.env.FAST_MODEL || 'llama-3.3-70b-versatile').trim();
+    const models = Array.from(
+      new Set(
+        (useLongformModel
+          ? [longformModel || 'llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant']
+          : [fastModel, 'llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'llama-3.1-8b-instant']
+        ).filter(Boolean)
+      )
+    );
 
     let lastErr: any;
     for (const model of models) {
@@ -160,9 +177,10 @@ export class ScriptStudioService {
           temperature: 0.4
         });
         const content = completion?.choices?.[0]?.message?.content;
-        if (content) return content;
+        if (content) return jsonMode ? extractJsonString(content) : content;
       } catch (err: any) {
         lastErr = err;
+        console.warn(`LLM model ${model} failed:`, err?.message || err);
       }
     }
     throw new Error(`LLM call failed: ${lastErr?.message || 'All candidate models failed'}`);
@@ -608,7 +626,10 @@ ${facts.map((f) => `[${f.id}] ${f.claim}`).join('\n')}`;
   /**
    * Stage E: Generate per-chapter beats (1,300-1,600 words total), write Hook LAST, fact-check & similarity-check
    */
-  static async generateScript(projectId: string): Promise<{
+  static async generateScript(
+    projectId: string,
+    onProgress?: (msg: string, doneCount: number, totalCount: number) => Promise<void>
+  ): Promise<{
     beats: ScriptBeat[];
     wordCount: number;
     myTakeCount: number;
@@ -627,10 +648,14 @@ ${facts.map((f) => `[${f.id}] ${f.claim}`).join('\n')}`;
     if (chapters.length === 0) throw new Error('Generate the outline first.');
 
     const allBeats: ScriptBeat[] = [];
-    const allowedVisualTypes = ['stat_card', 'timeline', 'comparison', 'location_card', 'list_reveal', 'quote_card', 'chapter_title', 'pexels_video', 'ai_still'];
+    const allowedVisualTypes = ['gta_image', 'ai_still', 'pexels_video', 'stat_card', 'timeline', 'comparison', 'location_card', 'list_reveal', 'quote_card', 'chapter_title'];
 
-    // Generate each chapter individually (respecting Groq token limits & high quality)
-    for (const ch of chapters) {
+    // Generate each chapter individually (with live progress updates)
+    for (let chIdx = 0; chIdx < chapters.length; chIdx++) {
+      const ch = chapters[chIdx];
+      if (onProgress) {
+        await onProgress(`Writing Chapter ${chIdx + 1}/${chapters.length}: ${ch.title}...`, chIdx, chapters.length + 1);
+      }
       const systemPrompt = `Write spoken YouTube commentary beats for Chapter ${ch.index}: "${ch.title}".
 Rules:
 - 200 to 250 words for this chapter (targeting 1,300-1,600 words across all chapters).
@@ -641,7 +666,8 @@ Rules:
 - Every factual sentence MUST reference its matching factIds (e.g. ["F1"]).
 - Break into beats of 2.5 to 6 seconds each (~8-18 words per beat).
 - Allowed visual types: ${allowedVisualTypes.join(', ')}. NEVER use the same visual type twice in a row.
-- Make at least 45% of beats "pexels_video" with a concrete 2-4 word visual search query (e.g. "miami neon night", "sports car highway", "gaming controller dark") so real stock footage plays behind the captions.
+- Use "gta_image" (with a specific query like "GTA 6 Vice City beach trailer", "GTA 6 Lucia Jason", "GTA 6 Leonida map") for ~30% of beats so real GTA 6 / topic screenshots appear!
+- Use "ai_still" (with a vivid cinematic prompt) for ~15% of beats, "pexels_video" (concrete 2-4 word motion query like "miami neon night", "sports car highway") for ~20% of beats, and motion cards ("stat_card", "timeline", "comparison", "list_reveal", "location_card", "quote_card") for the rest.
 - Keep "onScreenText" to 2-5 punchy uppercase words (e.g. "$2B BUDGET", "VICE CITY MAP", "2026 LAUNCH").
 - Make "emphasisWords" 1-3 key impact words from the spoken text.
 
@@ -695,6 +721,9 @@ ${facts.map((f) => `[${f.id}] ${f.claim}`).join('\n')}`;
     }
 
     // Write the 0-30s Hook LAST so it promises only what the chapters actually deliver
+    if (onProgress) {
+      await onProgress('Writing 0-30s Cold-Open Hook...', chapters.length, chapters.length + 1);
+    }
     const hookRaw = await this.callLLM(
       `Write the 0-30s Cold-Open Hook for this completed script.
 Structure:

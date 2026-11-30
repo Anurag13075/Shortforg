@@ -9,6 +9,7 @@ import { db, ScriptProjectRecord } from '../db/index.js';
 import { JobService } from './jobs.js';
 import { AudioLibraryService } from './audioLibrary.js';
 import { PexelsService } from './pexels.js';
+import { MediaFinderService } from './mediaFinder.js';
 import { ObjectStorageService } from './objectStorage.js';
 import { ScriptBeat, StyleSeed, THEME_PRESETS, ScriptStudioService } from './scriptStudio.js';
 
@@ -76,7 +77,11 @@ export class ScriptStudioPipeline {
     let beats: ScriptBeat[] = JSON.parse(afterOutline?.beats_json || '[]');
     if (beats.length === 0) {
       await JobService.updateJob(jobId, { stage: 'autopilot_script', status: 'running', progress: 9, stage_message: 'Writing documentary script & cold-open hook...' });
-      const scriptRes = await ScriptStudioService.generateScript(scriptProjectId);
+      const scriptRes = await ScriptStudioService.generateScript(scriptProjectId, async (msg, doneCount, totalCount) => {
+        const pct = 9 + Math.round((doneCount / Math.max(1, totalCount)) * 6);
+        await JobService.updateJob(jobId, { stage: 'autopilot_script', status: 'running', progress: pct, stage_message: msg });
+        await JobService.appendLog(jobId, 'info', `✍️ ${msg}`);
+      });
       beats = scriptRes.beats;
       await JobService.appendLog(jobId, 'success', `📝 Script written (${scriptRes.wordCount} words, ${beats.length} visual beats).`);
     }
@@ -148,18 +153,48 @@ export class ScriptStudioPipeline {
       durationSec: voiceRes.duration
     });
 
-    // Fetch Pexels stock B-roll for pexels_video beats (never reuse within 60s)
-    await JobService.updateJob(jobId, { stage: 'assets', progress: 38, stage_message: 'Fetching Pexels stock B-roll & preparing Remotion scenes...' });
+    // Fetch GTA 6 images, AI custom scenes & Pexels stock B-roll (never repeat within 45s)
+    await JobService.updateJob(jobId, { stage: 'assets', progress: 38, stage_message: 'Gathering GTA 6 visuals, AI scene art & Pexels B-roll...' });
+    await JobService.appendLog(jobId, 'info', '🖼️ Fetching real GTA 6 screenshots, AI concept art & Pexels B-roll...');
     const pexelsCredits: string[] = [];
     const lastUsedAt = new Map<string, number>();
+    const usedImagePaths = new Set<string>();
 
     const remotionBeats = [];
     const fallbackQueries = ['neon city night', 'sports car night', 'gaming setup dark', 'miami skyline sunset', 'futuristic city'];
     let fbIdx = 0;
-    for (const b of alignedBeats) {
+    let imgCount = 0;
+    let aiCount = 0;
+    let vidCount = 0;
+
+    for (let bIdx = 0; bIdx < alignedBeats.length; bIdx++) {
+      const b = alignedBeats[bIdx];
       let localVideoUrl: string | undefined;
-      const wantsVideo = b.visual.type === 'pexels_video' || b.visual.type === 'location_card' || b.visual.type === 'quote_card';
-      if (wantsVideo) {
+      let localImageUrl: string | undefined;
+      const vType = b.visual.type;
+
+      if (vType === 'gta_image' || vType === 'location_card' || vType === 'chapter_title') {
+        const q = b.visual.query || b.visual.onScreenText || proj.topic;
+        const img = await MediaFinderService.searchTopicImage(q, proj.topic, usedImagePaths);
+        if (img) {
+          localImageUrl = `file://${img.localPath.replace(/\\/g, '/')}`;
+          usedImagePaths.add(img.localPath);
+          imgCount++;
+        } else {
+          const ai = await MediaFinderService.generateAiScene(b.visual.prompt || q, bIdx);
+          if (ai) {
+            localImageUrl = `file://${ai.localPath.replace(/\\/g, '/')}`;
+            aiCount++;
+          }
+        }
+      } else if (vType === 'ai_still') {
+        const prompt = b.visual.prompt || b.visual.query || b.text.slice(0, 120);
+        const ai = await MediaFinderService.generateAiScene(prompt, bIdx);
+        if (ai) {
+          localImageUrl = `file://${ai.localPath.replace(/\\/g, '/')}`;
+          aiCount++;
+        }
+      } else if (vType === 'pexels_video' || vType === 'quote_card') {
         const q = b.visual.query || fallbackQueries[fbIdx % fallbackQueries.length];
         const pexels = await PexelsService.searchAndDownload(q, fallbackQueries[fbIdx % fallbackQueries.length]);
         fbIdx++;
@@ -168,8 +203,22 @@ export class ScriptStudioPipeline {
           localVideoUrl = `file://${pexels.localPath.replace(/\\/g, '/')}`;
           lastUsedAt.set(pexels.localPath, b.startSec || 0);
           if (!pexelsCredits.includes(pexels.creditLine)) pexelsCredits.push(pexels.creditLine);
+          vidCount++;
+        } else {
+          const img = await MediaFinderService.searchTopicImage(q, proj.topic, usedImagePaths);
+          if (img) {
+            localImageUrl = `file://${img.localPath.replace(/\\/g, '/')}`;
+            usedImagePaths.add(img.localPath);
+            imgCount++;
+          }
         }
       }
+
+      if (bIdx > 0 && bIdx % 8 === 0) {
+        const assetPct = 38 + Math.round((bIdx / Math.max(1, alignedBeats.length)) * 10);
+        await JobService.updateJob(jobId, { stage: 'assets', progress: assetPct, stage_message: `Gathering visuals (${bIdx}/${alignedBeats.length} beats)...` });
+      }
+
       remotionBeats.push({
         id: b.id,
         chapterIndex: b.chapterIndex,
@@ -178,13 +227,15 @@ export class ScriptStudioPipeline {
         visual: {
           type: b.visual.type,
           onScreenText: b.visual.onScreenText,
-          localVideoUrl
+          localVideoUrl,
+          localImageUrl
         },
         emphasisWords: b.emphasisWords || [],
         startSec: b.startSec || 0,
         endSec: b.endSec || 4
       });
     }
+    await JobService.appendLog(jobId, 'success', `🎨 Visuals ready: ${imgCount} GTA/topic images, ${aiCount} AI scenes, ${vidCount} Pexels B-roll clips.`);
 
     // Generate packaging with Pexels & Music attribution credits
     const pkg = await ScriptStudioService.generatePackaging(

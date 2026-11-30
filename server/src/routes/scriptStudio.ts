@@ -134,6 +134,19 @@ scriptStudioRouter.post('/autopilot', async (req: Request, res: Response) => {
   }
 });
 
+scriptStudioRouter.post('/:id/cancel', async (req: Request, res: Response) => {
+  try {
+    const job = await JobService.getLatestJobForTarget(String(req.params.id));
+    if (job && (job.status === 'queued' || job.status === 'running')) {
+      await JobService.updateJob(job.id, { status: 'failed', stage: 'cancelled', error: 'Cancelled by user', stage_message: 'Cancelled by user' });
+    }
+    await db.run("UPDATE script_projects SET status = 'idea', updated_at = ? WHERE id = ? AND status = 'rendering'", new Date().toISOString(), req.params.id);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 scriptStudioRouter.post('/:id/my-take', async (req: Request, res: Response) => {
   try {
     const { takes } = req.body;
