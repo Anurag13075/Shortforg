@@ -26,6 +26,11 @@ async function main() {
     await ScriptStudioPipeline.executeRenderJob(job.id, payload.scriptProjectId);
   });
 
+  JobService.registerHandler('script_autopilot', async (job) => {
+    const payload = JSON.parse(job.payload || '{}');
+    await ScriptStudioPipeline.executeAutopilotJob(job.id, payload.scriptProjectId, payload.urls || [], payload.notes || '');
+  });
+
   JobService.registerHandler('longform_legacy', async (job) => {
     const payload = JSON.parse(job.payload || '{}');
     await LongformPipelineService.runPipeline(payload.projectId);

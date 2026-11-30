@@ -409,6 +409,145 @@ Rules:
   }
 
   /**
+   * Auto-discover high-signal web articles, Wikipedia context, and YouTube caption sources for a project.
+   */
+  static async autoDiscoverAndResearch(
+    projectId: string,
+    extraUrls: string[] = [],
+    extraNotes: string = ''
+  ): Promise<{ facts: FactItem[]; discoveredUrls: string[]; project: ScriptProjectRecord }> {
+    const project = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId);
+    if (!project) throw new Error('Script project not found');
+
+    const querySeed = (project.selected_angle || project.topic || '').split('—')[0].trim();
+    const discoveredUrls: string[] = [];
+    const autoNotes: string[] = [];
+    if (extraNotes.trim()) autoNotes.push(extraNotes.trim());
+
+    // 1. DuckDuckGo HTML search for authoritative articles
+    try {
+      const ddgRes = await axios.get('https://html.duckduckgo.com/html/', {
+        params: { q: querySeed },
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+        timeout: 10000
+      });
+      const html = String(ddgRes.data || '');
+      const linkMatches = [...html.matchAll(/uddg=([^&"']+)/g)];
+      for (const m of linkMatches) {
+        try {
+          const decoded = decodeURIComponent(m[1]);
+          if (/^https?:\/\//i.test(decoded) && !/duckduckgo\.com|youtube\.com|youtu\.be/i.test(decoded)) {
+            if (!discoveredUrls.includes(decoded)) discoveredUrls.push(decoded);
+          }
+        } catch {}
+        if (discoveredUrls.length >= 4) break;
+      }
+    } catch (err: any) {
+      console.warn('Auto-research DuckDuckGo search warning:', err.message);
+    }
+
+    // 2. Wikipedia API for verified background context
+    try {
+      const wikiSearch = await axios.get('https://en.wikipedia.org/w/api.php', {
+        params: { action: 'query', list: 'search', srsearch: querySeed, format: 'json', srlimit: 2 },
+        headers: { 'User-Agent': 'ShortsForge/1.0' },
+        timeout: 8000
+      });
+      const topTitle = wikiSearch.data?.query?.search?.[0]?.title;
+      if (topTitle) {
+        const wikiPage = await axios.get('https://en.wikipedia.org/w/api.php', {
+          params: { action: 'query', prop: 'extracts', explaintext: 1, exchars: 5000, titles: topTitle, format: 'json' },
+          headers: { 'User-Agent': 'ShortsForge/1.0' },
+          timeout: 8000
+        });
+        const pages = wikiPage.data?.query?.pages || {};
+        const firstPage: any = Object.values(pages)[0];
+        if (firstPage?.extract && String(firstPage.extract).length > 100) {
+          autoNotes.push(`Wikipedia (${topTitle}):\n${String(firstPage.extract).slice(0, 5000)}`);
+        }
+      }
+    } catch (err: any) {
+      console.warn('Auto-research Wikipedia warning:', err.message);
+    }
+
+    // 3. YouTube search (metadata only, captions extracted in runResearch)
+    try {
+      const cmd = await ensureYtDlpBinary();
+      const env = getYtDlpEnv();
+      const ytJson = await new Promise<string>((resolve) => {
+        let out = '';
+        const child = spawn(cmd, ['--dump-single-json', '--flat-playlist', `ytsearch2:${querySeed}`], { env });
+        const timer = setTimeout(() => { try { child.kill(); } catch {} resolve(out); }, 15000);
+        child.stdout.on('data', (d) => { out += d.toString(); });
+        child.on('close', () => { clearTimeout(timer); resolve(out); });
+        child.on('error', () => { clearTimeout(timer); resolve(out); });
+      });
+      if (ytJson.trim()) {
+        const parsed = JSON.parse(ytJson);
+        for (const entry of (parsed.entries || []).slice(0, 2)) {
+          const vidUrl = entry.url || (entry.id ? `https://www.youtube.com/watch?v=${entry.id}` : '');
+          if (vidUrl && !discoveredUrls.includes(vidUrl)) discoveredUrls.push(vidUrl);
+        }
+      }
+    } catch (err: any) {
+      console.warn('Auto-research YouTube search warning:', err.message);
+    }
+
+    const mergedUrls = Array.from(new Set([...extraUrls.filter(Boolean), ...discoveredUrls])).slice(0, 7);
+    const res = await this.runResearch(projectId, mergedUrls, autoNotes.join('\n\n'));
+    return { ...res, discoveredUrls: mergedUrls };
+  }
+
+  /**
+   * Stage C (Auto): Generate 3 sharp, human-sounding editorial My Take opinions from the facts & angle.
+   */
+  static async generateMyTakes(projectId: string): Promise<{ takes: string[]; project: ScriptProjectRecord }> {
+    const project = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId);
+    if (!project) throw new Error('Script project not found');
+
+    const facts: FactItem[] = JSON.parse(project.facts_json || '[]');
+    const systemPrompt = `You are a sharp, opinionated gaming documentary creator.
+Given a video angle and verified facts, write 3 distinct first-person "My Take" commentary opinions.
+Rules:
+- Each take must be 1 to 2 punchy spoken sentences in first person ("I think...", "What worries me is...", "Here's what most players miss...").
+- NEVER sound generic or robotic. Take a clear analytical stance backed by the facts.
+- Return STRICT JSON: { "takes": ["take 1", "take 2", "take 3"] }`;
+
+    const userPrompt = `Angle: ${project.selected_angle || project.topic}\nFacts:\n${facts.slice(0, 15).map((f) => `- ${f.claim}`).join('\n')}`;
+    const raw = await this.callLLM(systemPrompt, userPrompt, false, true);
+    const parsed = JSON.parse(raw);
+    const takes: string[] = (parsed.takes || []).map((t: any) => String(t).trim()).filter(Boolean).slice(0, 4);
+    if (takes.length < 2) throw new Error('Failed to generate My Take opinions.');
+
+    await db.run(
+      "UPDATE script_projects SET my_takes_json = ?, status = 'my_take', updated_at = ? WHERE id = ?",
+      JSON.stringify(takes), new Date().toISOString(), projectId
+    );
+    const updated = (await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', projectId))!;
+    return { takes, project: updated };
+  }
+
+  /**
+   * Auto-pick a fresh high-intent topic if the user leaves the topic blank.
+   */
+  static async autoPickTopic(): Promise<string> {
+    const autocomplete = await this.fetchYouTubeAutocomplete('GTA 6');
+    const recent = await db.all<{ topic: string }>('SELECT topic FROM script_projects ORDER BY created_at DESC LIMIT 10');
+    const used = recent.map((r) => r.topic.toLowerCase());
+    const fresh = autocomplete.find((q) => !used.some((u) => u.includes(q.toLowerCase()) || q.toLowerCase().includes(u)));
+    if (fresh) return fresh;
+
+    const raw = await this.callLLM(
+      'Return STRICT JSON: { "topic": "One specific, high-curiosity GTA 6 YouTube video topic under 60 chars" }',
+      `Avoid these already-used topics: ${used.join(', ') || 'none'}.`,
+      false,
+      true
+    );
+    const parsed = JSON.parse(raw);
+    return String(parsed.topic || 'Why GTA 6 Vice City Changes Open World Design').trim();
+  }
+
+  /**
    * Stage D: Generate 5-7 chapter outline (strongest moment at ~2/3, re-hooks every 2-3 min, open loops)
    */
   static async generateOutline(projectId: string): Promise<{ outline: any; project: ScriptProjectRecord }> {
@@ -501,7 +640,10 @@ Rules:
 - Weave in the assigned "My Take" in first person ("I think...", "Here is my take...") if provided.
 - Every factual sentence MUST reference its matching factIds (e.g. ["F1"]).
 - Break into beats of 2.5 to 6 seconds each (~8-18 words per beat).
-- Allowed visual types: ${allowedVisualTypes.join(', ')}. At least 40% must be motion/graphics (stat_card, timeline, comparison, location_card, list_reveal, quote_card, chapter_title, pexels_video).
+- Allowed visual types: ${allowedVisualTypes.join(', ')}. NEVER use the same visual type twice in a row.
+- Make at least 45% of beats "pexels_video" with a concrete 2-4 word visual search query (e.g. "miami neon night", "sports car highway", "gaming controller dark") so real stock footage plays behind the captions.
+- Keep "onScreenText" to 2-5 punchy uppercase words (e.g. "$2B BUDGET", "VICE CITY MAP", "2026 LAUNCH").
+- Make "emphasisWords" 1-3 key impact words from the spoken text.
 
 Return STRICT JSON:
 {

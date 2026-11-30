@@ -90,6 +90,54 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
     } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
   };
 
+  const handleAutoResearch = async () => {
+    if (!activeId) return;
+    setBusy(true);
+    try {
+      const urls = researchUrls.split('\n').map((u) => u.trim()).filter(Boolean);
+      const res = await api.autoScriptResearch(activeId, urls, researchNotes);
+      setProject(res.project);
+      setStep(2);
+      onToast(`Auto-discovered ${res.discoveredUrls?.length || 0} sources & extracted ${res.facts.length} facts!`, 'success');
+    } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
+  };
+
+  const handleAutoMyTakes = async () => {
+    if (!activeId) return;
+    setBusy(true);
+    try {
+      const res = await api.autoGenerateMyTakes(activeId);
+      setMyTakes(res.takes || ['', '', '']);
+      setProject(res.project);
+      onToast('Generated 3 sharp My Take opinions! Edit or save to continue.', 'success');
+    } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
+  };
+
+  const handleAutopilot = async () => {
+    setBusy(true);
+    try {
+      const urls = researchUrls.split('\n').map((u) => u.trim()).filter(Boolean);
+      const res = await api.startScriptAutopilot({
+        topic: topic.trim() || undefined,
+        projectId: activeId || undefined,
+        urls,
+        notes: researchNotes,
+        voiceProvider,
+        voiceId
+      });
+      if (res.project) {
+        setProjects((prev) => {
+          const exists = prev.some((p) => p.id === res.project.id);
+          return exists ? prev.map((p) => (p.id === res.project.id ? res.project : p)) : [res.project, ...prev];
+        });
+        setActiveId(res.project.id);
+        setProject({ ...res.project, latestJob: res.job });
+      }
+      setStep(6);
+      onToast('Auto-Pilot started! Generating research, script, voice, B-roll, 1080p render & QC automatically.', 'success');
+    } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
+  };
+
   const handleSaveMyTakes = async () => {
     if (!activeId) return;
     const clean = myTakes.map((t) => t.trim()).filter(Boolean);
@@ -222,20 +270,42 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
         ))}
       </div>
 
+      {/* Live Auto-Pilot / Render Job Banner */}
+      {project?.latestJob && (project.latestJob.status === 'queued' || project.latestJob.status === 'running') && (
+        <div className="studio-card p-4 border-purple-500/40 bg-purple-500/10 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-bold text-purple-200 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 animate-spin text-purple-400" />
+              Auto-Pilot / Render Running: {project.latestJob.stage_message || project.latestJob.stage}
+            </span>
+            <span className="font-mono text-purple-300">{project.latestJob.progress || 0}%</span>
+          </div>
+          <div className="w-full h-2 rounded-full bg-black/50 overflow-hidden">
+            <div className="h-full bg-gradient-to-r from-purple-500 to-emerald-400 transition-all duration-500" style={{ width: `${project.latestJob.progress || 5}%` }} />
+          </div>
+        </div>
+      )}
+
       {/* Step 0: Idea */}
       {step === 0 && (
         <div className="studio-card p-5 space-y-4">
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <input
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
-              placeholder="Enter GTA 6 topic (e.g. GTA 6 criminal profile system, Vice City map scale)..."
-              className="flex-1 bg-black/40 border border-white/[0.1] rounded-xl px-4 py-2.5 text-sm text-white"
+              placeholder="Enter topic (or leave blank to auto-pick a trending GTA 6 topic)..."
+              className="flex-1 min-w-[260px] bg-black/40 border border-white/[0.1] rounded-xl px-4 py-2.5 text-sm text-white"
             />
+            <button onClick={handleAutopilot} disabled={busy} className="px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 bg-gradient-to-r from-purple-600 to-emerald-500 text-white hover:opacity-90 cursor-pointer">
+              <Sparkles className="w-4 h-4" /> {busy ? 'Starting...' : '1-Click Auto-Create Video'}
+            </button>
             <button onClick={handleGenerateIdeas} disabled={busy} className="btn-primary px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2">
               <Search className="w-4 h-4" /> {busy ? 'Searching...' : 'Find 10 Search Angles'}
             </button>
           </div>
+          <p className="text-[11px] text-zinc-400">
+            Tip: Click <span className="text-emerald-300 font-semibold">1-Click Auto-Create Video</span> to let AI automatically pick the angle, discover web/Wikipedia/YouTube sources, write your takes & script, fetch Pexels B-roll, render 1080p + Shorts, and run Vision QC!
+          </p>
           {candidates.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
               {candidates.map((c: any) => (
@@ -272,9 +342,14 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
             placeholder="Paste raw notes or Rockstar details..."
             className="w-full h-24 bg-black/40 border border-white/[0.1] rounded-xl p-3 text-xs text-white"
           />
-          <button onClick={handleResearch} disabled={busy} className="btn-primary px-5 py-2.5 rounded-xl text-xs font-bold">
-            {busy ? 'Extracting facts.json...' : 'Build facts.json (<=15w quotes)'}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={handleAutoResearch} disabled={busy} className="px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 bg-gradient-to-r from-purple-600 to-emerald-500 text-white hover:opacity-90 cursor-pointer">
+              <Sparkles className="w-4 h-4" /> {busy ? 'Auto-Discovering...' : 'Auto-Find Sources & Build Facts'}
+            </button>
+            <button onClick={handleResearch} disabled={busy} className="btn-primary px-5 py-2.5 rounded-xl text-xs font-bold">
+              {busy ? 'Extracting facts.json...' : 'Build facts.json from My Links Only'}
+            </button>
+          </div>
           {facts.length > 0 && (
             <div className="space-y-1.5 max-h-48 overflow-y-auto pt-2">
               {facts.map((f: any) => (
@@ -302,9 +377,14 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
               className="w-full bg-black/40 border border-white/[0.1] rounded-xl px-3.5 py-2 text-xs text-white"
             />
           ))}
-          <button onClick={handleSaveMyTakes} disabled={busy} className="btn-primary px-5 py-2.5 rounded-xl text-xs font-bold">
-            Save My Take & Continue
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={handleAutoMyTakes} disabled={busy} className="px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 bg-gradient-to-r from-purple-600 to-emerald-500 text-white hover:opacity-90 cursor-pointer">
+              <Sparkles className="w-4 h-4" /> {busy ? 'Generating...' : 'Auto-Generate My Takes'}
+            </button>
+            <button onClick={handleSaveMyTakes} disabled={busy} className="btn-primary px-5 py-2.5 rounded-xl text-xs font-bold">
+              Save My Take & Continue
+            </button>
+          </div>
         </div>
       )}
 

@@ -70,6 +70,70 @@ scriptStudioRouter.post('/:id/research', async (req: Request, res: Response) => 
   }
 });
 
+scriptStudioRouter.post('/:id/auto-research', async (req: Request, res: Response) => {
+  try {
+    const { urls, notes } = req.body || {};
+    const result = await ScriptStudioService.autoDiscoverAndResearch(
+      String(req.params.id),
+      Array.isArray(urls) ? urls : [],
+      String(notes || '')
+    );
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/:id/auto-my-take', async (req: Request, res: Response) => {
+  try {
+    const result = await ScriptStudioService.generateMyTakes(String(req.params.id));
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.post('/autopilot', async (req: Request, res: Response) => {
+  try {
+    const { topic, projectId, urls, notes, voiceProvider, voiceId } = req.body || {};
+    let targetProjectId = projectId ? String(projectId) : '';
+    let proj: ScriptProjectRecord | undefined;
+
+    if (targetProjectId) {
+      proj = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', targetProjectId);
+    }
+
+    if (!proj) {
+      const chosenTopic = String(topic || '').trim() || (await ScriptStudioService.autoPickTopic());
+      const ideaRes = await ScriptStudioService.generateIdeas(chosenTopic);
+      proj = ideaRes.project;
+      targetProjectId = proj.id;
+    }
+
+    if (voiceProvider || voiceId) {
+      await db.run(
+        'UPDATE script_projects SET voice_provider = COALESCE(?, voice_provider), voice_id = COALESCE(?, voice_id), updated_at = ? WHERE id = ?',
+        voiceProvider || null,
+        voiceId || null,
+        new Date().toISOString(),
+        targetProjectId
+      );
+    }
+
+    await db.run("UPDATE script_projects SET status = 'rendering', updated_at = ? WHERE id = ?", new Date().toISOString(), targetProjectId);
+    const job = await JobService.enqueue('script_autopilot', {
+      scriptProjectId: targetProjectId,
+      urls: Array.isArray(urls) ? urls : [],
+      notes: String(notes || '')
+    }, 'queued');
+
+    const latest = await db.get<ScriptProjectRecord>('SELECT * FROM script_projects WHERE id = ?', targetProjectId);
+    res.status(202).json({ success: true, data: { project: latest, job } });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 scriptStudioRouter.post('/:id/my-take', async (req: Request, res: Response) => {
   try {
     const { takes } = req.body;

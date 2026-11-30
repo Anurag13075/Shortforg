@@ -561,6 +561,12 @@ export const api = {
     request<any>(`/api/script-studio/${id}/angle`, { method: 'POST', body: JSON.stringify({ angle }) }),
   runScriptResearch: (id: string, urls: string[], notes: string) =>
     request<any>(`/api/script-studio/${id}/research`, { method: 'POST', body: JSON.stringify({ urls, notes }) }),
+  autoScriptResearch: (id: string, urls: string[] = [], notes: string = '') =>
+    request<any>(`/api/script-studio/${id}/auto-research`, { method: 'POST', body: JSON.stringify({ urls, notes }) }),
+  autoGenerateMyTakes: (id: string) =>
+    request<any>(`/api/script-studio/${id}/auto-my-take`, { method: 'POST' }),
+  startScriptAutopilot: (payload: { topic?: string; projectId?: string; urls?: string[]; notes?: string; voiceProvider?: string; voiceId?: string }) =>
+    request<any>('/api/script-studio/autopilot', { method: 'POST', body: JSON.stringify(payload) }),
   saveMyTakes: (id: string, takes: string[]) =>
     request<any>(`/api/script-studio/${id}/my-take`, { method: 'POST', body: JSON.stringify({ takes }) }),
   generateScriptOutline: (id: string) =>

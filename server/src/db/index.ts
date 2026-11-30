@@ -576,7 +576,7 @@ export interface LongformProjectRecord {
 
 export interface JobRecord {
   id: string;
-  type: 'script_render' | 'short_render' | 'longform_legacy' | 'shorts_project';
+  type: 'script_render' | 'script_autopilot' | 'short_render' | 'longform_legacy' | 'shorts_project';
   stage: string;
   status: 'queued' | 'running' | 'completed' | 'failed';
   payload: string;
