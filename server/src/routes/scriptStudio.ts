@@ -166,6 +166,9 @@ scriptStudioRouter.delete('/:id', async (req: Request, res: Response) => {
     if (fs.existsSync(workDir)) {
       try { fs.rmSync(workDir, { recursive: true, force: true }); } catch {}
     }
+    if (ObjectStorageService.isEnabled()) {
+      await ObjectStorageService.deletePrefix(`script_projects/${id}/`).catch(() => {});
+    }
     await db.run('DELETE FROM script_projects WHERE id = ?', id);
     res.json({ success: true });
   } catch (err: any) {

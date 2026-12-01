@@ -417,7 +417,11 @@ export class ScriptStudioPipeline {
 
     let storedVideoPath = path.relative(CONFIG.STORAGE_DIR, finalMasterPath).replace(/\\/g, '/');
     if (ObjectStorageService.isEnabled()) {
-      storedVideoPath = await ObjectStorageService.uploadFile(finalMasterPath, `script_projects/${scriptProjectId}/master.mp4`, 'video/mp4');
+      try {
+        storedVideoPath = await ObjectStorageService.uploadFile(finalMasterPath, `script_projects/${scriptProjectId}/master.mp4`, 'video/mp4');
+      } catch (s3Err: any) {
+        await JobService.appendLog(jobId, 'warn', `⚠️ S3 upload skipped (${s3Err?.message || 'error'}) — using local storage path.`);
+      }
     }
 
     const finalStatus = qcReport.passed ? 'completed' : 'qc_failed';
