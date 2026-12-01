@@ -186,34 +186,43 @@ export class ScriptStudioService {
     const errors: string[] = [];
     for (const model of models) {
       const useJsonObj = jsonMode && !model.includes('gpt-oss');
-      const maxTokens = model.includes('qwen') ? 950 : 2400;
+      const maxTokens = model.includes('qwen') ? 700 : 2000;
       const attemptModes = useJsonObj ? [true, false] : [false];
 
       for (const withResponseFormat of attemptModes) {
-        try {
-          const completion = await groq.chat.completions.create({
-            model,
-            messages: [
-              { role: 'system', content: jsonMode ? `${systemPrompt}\nRespond with ONLY valid JSON.` : systemPrompt },
-              { role: 'user', content: userPrompt }
-            ],
-            ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
-            max_tokens: maxTokens,
-            temperature: 0.4
-          });
-          const content = completion?.choices?.[0]?.message?.content;
-          if (content) {
-            if (!jsonMode) return content;
-            return tryParseOrRepairJson(content);
-          }
-        } catch (err: any) {
-          const msg = err?.message || String(err);
-          errors.push(`${model}: ${msg}`);
-          console.warn(`LLM model ${model} failed:`, msg);
-          if (/429|rate.?limit/i.test(msg)) {
-            await new Promise((r) => setTimeout(r, 2500));
-          }
-          if (!/json_validate_failed/i.test(msg)) {
+        let rateLimitRetries = 0;
+        while (true) {
+          try {
+            const completion = await groq.chat.completions.create({
+              model,
+              messages: [
+                { role: 'system', content: jsonMode ? `${systemPrompt}\nRespond with ONLY valid JSON.` : systemPrompt },
+                { role: 'user', content: userPrompt }
+              ],
+              ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
+              max_tokens: maxTokens,
+              temperature: 0.4
+            });
+            const content = completion?.choices?.[0]?.message?.content;
+            if (content) {
+              if (!jsonMode) return content;
+              return tryParseOrRepairJson(content);
+            }
+            break;
+          } catch (err: any) {
+            const msg = err?.message || String(err);
+            errors.push(`${model}: ${msg}`);
+            console.warn(`LLM model ${model} failed:`, msg);
+            if (/429|rate.?limit/i.test(msg) && rateLimitRetries < 2) {
+              rateLimitRetries++;
+              const match = msg.match(/try again in ([\d.]+)s/i);
+              const waitMs = match ? Math.min(15000, Math.ceil(parseFloat(match[1]) * 1000) + 500) : 5000;
+              await new Promise((r) => setTimeout(r, waitMs));
+              continue;
+            }
+            if (!/json_validate_failed/i.test(msg)) {
+              break;
+            }
             break;
           }
         }
