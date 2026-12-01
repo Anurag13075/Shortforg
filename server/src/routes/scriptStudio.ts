@@ -134,6 +134,27 @@ scriptStudioRouter.post('/autopilot', async (req: Request, res: Response) => {
   }
 });
 
+scriptStudioRouter.post('/free-s3', async (_req: Request, res: Response) => {
+  try {
+    if (!ObjectStorageService.isEnabled()) {
+      return res.json({ success: true, freed: false, message: 'S3 is not enabled.' });
+    }
+    // Delete legacy clips/longform S3 prefixes and old failed/cancelled script_projects
+    await ObjectStorageService.deletePrefix('projects/').catch(() => {});
+    await ObjectStorageService.deletePrefix('longform/').catch(() => {});
+    await ObjectStorageService.deletePrefix('clips/').catch(() => {});
+    const oldScripts = await db.all<{ id: string }>(
+      "SELECT id FROM script_projects WHERE status != 'completed' ORDER BY created_at DESC"
+    );
+    for (const row of oldScripts.slice(2)) {
+      await ObjectStorageService.deletePrefix(`script_projects/${row.id}/`).catch(() => {});
+    }
+    res.json({ success: true, freed: true });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 scriptStudioRouter.post('/cleanup-active', async (_req: Request, res: Response) => {
   try {
     const now = new Date().toISOString();

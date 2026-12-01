@@ -223,6 +223,14 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
     } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
   };
 
+  const handleFreeS3 = async () => {
+    setBusy(true);
+    try {
+      await api.freeS3Space();
+      onToast('Freed old S3 storage space! You can now retry or create a new video.', 'success');
+    } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
+  };
+
   const handleStartNew = () => {
     setActiveId(null);
     setProject(null);
@@ -380,6 +388,14 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
             title="Stop all queued or running pipelines"
           >
             Stop All Active
+          </button>
+          <button
+            onClick={handleFreeS3}
+            disabled={busy}
+            className="px-3 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-200 text-xs font-semibold cursor-pointer"
+            title="Clear old test clips/videos from the 2GB S3 bucket"
+          >
+            Free S3 Space
           </button>
           {activeId && (
             <button
@@ -570,7 +586,15 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            <div className="lg:col-span-2">
+            <div className="lg:col-span-2 space-y-2">
+              {!String(project.video_path || '').startsWith('s3://') && (
+                <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>Video rendered on Worker, but your 2 GB S3 bucket was full! Click <b>Free S3 Space</b> then re-run to stream it here.</span>
+                  <button onClick={() => handleAutopilot(project.id)} disabled={busy} className="px-3 py-1.5 rounded-lg bg-amber-500 text-black font-bold text-xs cursor-pointer">
+                    Re-upload / Retry
+                  </button>
+                </div>
+              )}
               <video controls src={api.getScriptVideoUrl(project.id)} className="w-full rounded-xl border border-white/[0.1] bg-black aspect-video" />
             </div>
             <div className="space-y-3">
