@@ -249,7 +249,9 @@ export class ScriptStudioPipeline {
     const { bundle } = await import('@remotion/bundler');
     const { renderMedia, renderStill, selectComposition } = await import('@remotion/renderer');
 
-    const entryPoint = path.resolve(__dirname, '../remotion/index.ts');
+    const srcEntry = path.resolve(__dirname, '../../src/remotion/index.ts');
+    const distEntry = path.resolve(__dirname, '../remotion/index.js');
+    const entryPoint = fs.existsSync(srcEntry) ? srcEntry : distEntry;
     const bundleLocation = await bundle({ entryPoint });
 
     const seed: StyleSeed = JSON.parse(proj.style_seed || '{}');

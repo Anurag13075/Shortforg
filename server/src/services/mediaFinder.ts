@@ -93,6 +93,33 @@ export class MediaFinderService {
       } catch {}
     }
 
+    // 3. Wikimedia Commons API fallback (never blocks server IPs)
+    if (candidateUrls.length === 0) {
+      try {
+        const wmRes = await axios.get('https://commons.wikimedia.org/w/api.php', {
+          params: {
+            action: 'query',
+            generator: 'search',
+            gsrnamespace: 6,
+            gsrsearch: fullQuery,
+            gsrlimit: 5,
+            prop: 'imageinfo',
+            iiprop: 'url',
+            format: 'json'
+          },
+          headers: { 'User-Agent': 'ShortsForge/1.0' },
+          timeout: 8000
+        });
+        const pages = wmRes.data?.query?.pages || {};
+        for (const p of Object.values(pages) as any[]) {
+          const u = p?.imageinfo?.[0]?.url;
+          if (u && /\.(jpe?g|png|webp)$/i.test(u)) {
+            candidateUrls.push(u);
+          }
+        }
+      } catch {}
+    }
+
     for (const url of candidateUrls) {
       try {
         const dl = await axios.get(url, {
