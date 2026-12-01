@@ -303,6 +303,16 @@ export async function initDatabase(): Promise<void> {
       metrics_json TEXT,
       created_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS footage_vault (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      tags TEXT NOT NULL,
+      source_url TEXT,
+      media_type TEXT NOT NULL DEFAULT 'video',
+      file_path TEXT NOT NULL,
+      duration REAL DEFAULT 4,
+      created_at TEXT NOT NULL
+    )`,
     `CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY,
       applied_at TEXT NOT NULL

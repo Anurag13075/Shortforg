@@ -72,9 +72,45 @@ const ChapterTitleCard: React.FC<{ title: string; subtitle?: string; accent: str
   );
 };
 
-const StatCard: React.FC<{ label: string; text: string; accent: string; secondary: string; bg: string }> = ({
-  label, text, accent, secondary, bg
+const HudCalloutBadge: React.FC<{ badge: string; headline: string; accent: string; secondary: string }> = ({
+  badge, headline, accent, secondary
 }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const pop = spring({ frame, fps, config: { damping: 14, stiffness: 140 } });
+  return (
+    <div style={{
+      position: 'absolute',
+      top: 150,
+      left: 64,
+      maxWidth: 660,
+      transform: `translateX(${(1 - pop) * -36}px)`,
+      opacity: pop,
+      background: 'rgba(8,8,14,0.82)',
+      borderLeft: `6px solid ${accent}`,
+      borderTop: '1px solid rgba(255,255,255,0.12)',
+      borderRight: '1px solid rgba(255,255,255,0.12)',
+      borderBottom: '1px solid rgba(255,255,255,0.12)',
+      borderRadius: '0 16px 16px 0',
+      padding: '18px 28px',
+      boxShadow: `0 16px 48px rgba(0,0,0,0.55), 0 0 24px ${accent}22`
+    }}>
+      <div style={{ color: secondary, fontSize: 16, fontWeight: 800, letterSpacing: 2.5, marginBottom: 6 }}>
+        {badge.toUpperCase()}
+      </div>
+      <div style={{ color: '#FFFFFF', fontSize: 40, fontWeight: 900, lineHeight: 1.12, textTransform: 'uppercase' }}>
+        {headline}
+      </div>
+    </div>
+  );
+};
+
+const StatCard: React.FC<{ label: string; text: string; accent: string; secondary: string; bg: string; hasMedia?: boolean }> = ({
+  label, text, accent, secondary, bg, hasMedia
+}) => {
+  if (hasMedia) {
+    return <HudCalloutBadge badge="KEY INTEL" headline={label} accent={accent} secondary={secondary} />;
+  }
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const pop = spring({ frame, fps, config: { damping: 12, stiffness: 120 } });
@@ -103,9 +139,12 @@ const StatCard: React.FC<{ label: string; text: string; accent: string; secondar
   );
 };
 
-const TimelineCard: React.FC<{ label: string; text: string; accent: string; secondary: string; bg: string }> = ({
-  label, text, accent, secondary, bg
+const TimelineCard: React.FC<{ label: string; text: string; accent: string; secondary: string; bg: string; hasMedia?: boolean }> = ({
+  label, text, accent, secondary, bg, hasMedia
 }) => {
+  if (hasMedia) {
+    return <HudCalloutBadge badge="TIMELINE" headline={label} accent={accent} secondary={secondary} />;
+  }
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const slide = spring({ frame, fps, config: { damping: 14 } });
@@ -123,9 +162,12 @@ const TimelineCard: React.FC<{ label: string; text: string; accent: string; seco
   );
 };
 
-const ComparisonCard: React.FC<{ label: string; text: string; accent: string; secondary: string; bg: string }> = ({
-  label, text, accent, secondary, bg
+const ComparisonCard: React.FC<{ label: string; text: string; accent: string; secondary: string; bg: string; hasMedia?: boolean }> = ({
+  label, text, accent, secondary, bg, hasMedia
 }) => {
+  if (hasMedia) {
+    return <HudCalloutBadge badge="HYPE VS REALITY" headline={label} accent={accent} secondary={secondary} />;
+  }
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const slide = spring({ frame, fps, config: { damping: 14 } });
@@ -165,9 +207,12 @@ const LocationCard: React.FC<{ label: string; text: string; accent: string; seco
   );
 };
 
-const ListRevealCard: React.FC<{ label: string; text: string; accent: string; secondary: string; bg: string }> = ({
-  label, text, accent, secondary, bg
+const ListRevealCard: React.FC<{ label: string; text: string; accent: string; secondary: string; bg: string; hasMedia?: boolean }> = ({
+  label, text, accent, secondary, bg, hasMedia
 }) => {
+  if (hasMedia) {
+    return <HudCalloutBadge badge="BREAKDOWN" headline={label} accent={accent} secondary={secondary} />;
+  }
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const clauses = text.split(/[.;]\s+/).map((s) => s.trim()).filter(Boolean).slice(0, 3);
@@ -302,15 +347,15 @@ const BeatScene: React.FC<{
       {beat.visual.type === 'chapter_title' ? (
         <ChapterTitleCard title={label} subtitle={beat.chapterTitle} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasMedia={hasMedia} />
       ) : beat.visual.type === 'stat_card' ? (
-        <StatCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
+        <StatCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasMedia={hasMedia} />
       ) : beat.visual.type === 'timeline' ? (
-        <TimelineCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
+        <TimelineCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasMedia={hasMedia} />
       ) : beat.visual.type === 'comparison' ? (
-        <ComparisonCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
+        <ComparisonCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasMedia={hasMedia} />
       ) : beat.visual.type === 'location_card' ? (
         <LocationCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasVideo={hasMedia} />
       ) : beat.visual.type === 'list_reveal' ? (
-        <ListRevealCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
+        <ListRevealCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasMedia={hasMedia} />
       ) : beat.visual.type === 'quote_card' ? (
         <QuoteCard label={label} text={beat.text} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} hasVideo={hasMedia} />
       ) : !hasMedia ? (

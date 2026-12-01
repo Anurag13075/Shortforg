@@ -589,6 +589,12 @@ export const api = {
     request<any>('/api/script-studio/cleanup-active', { method: 'POST' }),
   freeS3Space: () =>
     request<any>('/api/script-studio/free-s3', { method: 'POST' }),
+  getVaultClips: () => request<any[]>('/api/script-studio/vault'),
+  seedGta6Vault: () => request<any[]>('/api/script-studio/vault/seed-gta6', { method: 'POST' }),
+  addVaultFromUrl: (url: string, tags?: string) =>
+    request<any[]>('/api/script-studio/vault/from-url', { method: 'POST', body: JSON.stringify({ url, tags }) }),
+  deleteVaultClip: (clipId: string) =>
+    request<any>(`/api/script-studio/vault/${clipId}`, { method: 'DELETE' }),
   getScriptVideoUrl: (id: string) => `/api/script-studio/${id}/video`,
   recordRetentionLesson: (id: string, dropTimestamp: number, notes: string) =>
     request<any>(`/api/script-studio/${id}/learn`, { method: 'POST', body: JSON.stringify({ dropTimestamp, notes }) }),

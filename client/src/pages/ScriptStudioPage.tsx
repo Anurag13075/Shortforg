@@ -51,8 +51,11 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
   const [previewAudioUrl, setPreviewAudioUrl] = useState<string | null>(null);
   const [aiDisclosure, setAiDisclosure] = useState(false);
 
-  // Learn loop
+  // Learn loop & Footage Vault
   const [lessons, setLessons] = useState<any[]>([]);
+  const [vaultClips, setVaultClips] = useState<any[]>([]);
+  const [vaultUrl, setVaultUrl] = useState('');
+  const [showVault, setShowVault] = useState(false);
   const [dropSec, setDropSec] = useState('120');
   const [dropNotes, setDropNotes] = useState('');
 
@@ -70,6 +73,7 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
       }
     }).catch(() => {});
     api.getLearnLessons().then(setLessons).catch(() => {});
+    api.getVaultClips().then(setVaultClips).catch(() => {});
     const checkHealth = () => {
       fetch('/api/health')
         .then((r) => r.json())
@@ -228,6 +232,29 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
     try {
       await api.freeS3Space();
       onToast('Freed old S3 storage space! You can now retry or create a new video.', 'success');
+    } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
+  };
+
+  const handleSeedVault = async () => {
+    setBusy(true);
+    try {
+      onToast('Downloading & slicing official GTA 6 trailers into 4s muted B-roll clips...', 'info');
+      const clips = await api.seedGta6Vault();
+      const all = await api.getVaultClips();
+      setVaultClips(all);
+      onToast(`Added ${clips.length} real GTA 6 clips to Footage Vault!`, 'success');
+    } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
+  };
+
+  const handleAddVaultUrl = async () => {
+    if (!vaultUrl.trim()) return onToast('Paste a YouTube gameplay/trailer URL first', 'error');
+    setBusy(true);
+    try {
+      const clips = await api.addVaultFromUrl(vaultUrl.trim(), 'gta6 gameplay broll');
+      const all = await api.getVaultClips();
+      setVaultClips(all);
+      setVaultUrl('');
+      onToast(`Added ${clips.length} clips to Footage Vault!`, 'success');
     } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
   };
 
@@ -397,6 +424,12 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
           >
             Free S3 Space
           </button>
+          <button
+            onClick={() => setShowVault((v) => !v)}
+            className="px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 text-xs font-semibold cursor-pointer"
+          >
+            GTA Vault ({vaultClips.length})
+          </button>
           {activeId && (
             <button
               onClick={() => handleDeleteProject(activeId)}
@@ -420,6 +453,41 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
           )}
         </div>
       </div>
+
+      {/* GTA 6 Footage Vault Drawer */}
+      {showVault && (
+        <div className="studio-card p-5 border-emerald-500/30 bg-emerald-950/15 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold text-white">GTA 6 Footage Vault ({vaultClips.length} muted 4s transformative clips)</div>
+              <div className="text-[11px] text-zinc-400">Real GTA 6 trailers & gameplay clips used full-screen behind your commentary (no ugly banner slides).</div>
+            </div>
+            <button onClick={handleSeedVault} disabled={busy} className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">
+              {busy ? 'Seeding...' : 'Auto-Seed Official GTA 6 Trailers'}
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <input
+              value={vaultUrl}
+              onChange={(e) => setVaultUrl(e.target.value)}
+              placeholder="Paste any YouTube GTA gameplay/trailer URL to slice into 4s B-roll clips..."
+              className="flex-1 bg-black/40 border border-white/[0.1] rounded-xl px-3.5 py-2 text-xs text-white"
+            />
+            <button onClick={handleAddVaultUrl} disabled={busy} className="px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-white text-xs font-bold cursor-pointer">
+              + Slice & Add
+            </button>
+          </div>
+          {vaultClips.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pt-1">
+              {vaultClips.map((c) => (
+                <span key={c.id} className="text-[10px] px-2 py-1 rounded-lg bg-black/40 border border-white/[0.08] text-zinc-300">
+                  {c.title}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Hero 1-Click Auto-Create Bar (Always Accessible) */}
       <div className="studio-card p-5 border-purple-500/30 bg-gradient-to-br from-purple-950/30 via-black/60 to-emerald-950/20 space-y-3">
