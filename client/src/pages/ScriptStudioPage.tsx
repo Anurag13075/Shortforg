@@ -593,10 +593,16 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
                   <div className="text-xs font-bold text-zinc-300">Rendered Thumbnails (1280×720)</div>
                   <div className="grid grid-cols-3 gap-2">
                     {thumbs.map((t: any, i: number) => (
-                      <div key={i} className="p-2 rounded-lg bg-black/50 border border-white/[0.08] space-y-1">
-                        <div className="text-[10px] font-bold text-purple-300 truncate">{t.headline}</div>
-                        <div className="text-[9px] text-zinc-500 truncate">{t.sublabel}</div>
-                      </div>
+                      <a
+                        key={i}
+                        href={`/api/script-studio/${project.id}/thumbnail/${i}`}
+                        download={`thumb_${i}.png`}
+                        className="group block rounded-lg overflow-hidden bg-black/50 border border-white/[0.08] hover:border-purple-500/60"
+                        title={`Download: ${t.headline}`}
+                      >
+                        <img src={`/api/script-studio/${project.id}/thumbnail/${i}`} alt={t.headline} className="w-full aspect-video object-cover" />
+                        <div className="p-1.5 text-[10px] font-bold text-purple-300 truncate group-hover:text-white">{t.headline}</div>
+                      </a>
                     ))}
                   </div>
                 </div>

@@ -308,6 +308,25 @@ scriptStudioRouter.get('/:id/video', async (req: Request, res: Response) => {
   }
 });
 
+scriptStudioRouter.get('/:id/thumbnail/:idx', async (req: Request, res: Response) => {
+  try {
+    const proj = await db.get<ScriptProjectRecord>('SELECT thumbnail_variants_json FROM script_projects WHERE id = ?', req.params.id);
+    const thumbs: any[] = JSON.parse(proj?.thumbnail_variants_json || '[]');
+    const idx = Math.max(0, parseInt(String(req.params.idx), 10) || 0);
+    const tPath = thumbs[idx]?.path;
+    if (!tPath) return res.status(404).send('Thumbnail not found');
+    if (ObjectStorageService.isS3Uri(tPath)) {
+      await ObjectStorageService.streamImageToResponse(tPath, res);
+      return;
+    }
+    const full = path.isAbsolute(tPath) ? tPath : path.join(CONFIG.STORAGE_DIR, tPath);
+    if (!fs.existsSync(full)) return res.status(404).send('Thumbnail file missing');
+    res.sendFile(full);
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 scriptStudioRouter.post('/:id/learn', async (req: Request, res: Response) => {
   try {
     const { dropTimestamp, notes } = req.body;

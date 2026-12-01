@@ -126,14 +126,38 @@ function tryParseOrRepairJson(raw: string): string {
     JSON.parse(extracted);
     return extracted;
   } catch {
-    // Salvage truncated {"beats": [ ... ]} responses if model clipped near token limit
-    const beatsIdx = extracted.indexOf('"beats"');
-    if (beatsIdx !== -1) {
-      const lastCompleteObj = extracted.lastIndexOf('},');
-      if (lastCompleteObj > beatsIdx) {
-        const repaired = `${extracted.slice(0, lastCompleteObj + 1)}]}`;
-        JSON.parse(repaired);
-        return repaired;
+    // Salvage complete beat objects from truncated {"beats": [ ... ]} responses by tracking brace depth
+    const beatsMatch = extracted.match(/"beats"\s*:\s*\[/);
+    if (beatsMatch && beatsMatch.index !== undefined) {
+      const arrStart = beatsMatch.index + beatsMatch[0].length;
+      const validObjs: string[] = [];
+      let depth = 0;
+      let objStart = -1;
+      let inString = false;
+      let escaped = false;
+      for (let i = arrStart; i < extracted.length; i++) {
+        const ch = extracted[i];
+        if (escaped) { escaped = false; continue; }
+        if (ch === '\\' && inString) { escaped = true; continue; }
+        if (ch === '"') { inString = !inString; continue; }
+        if (inString) continue;
+        if (ch === '{') {
+          if (depth === 0) objStart = i;
+          depth++;
+        } else if (ch === '}') {
+          depth--;
+          if (depth === 0 && objStart !== -1) {
+            const candidate = extracted.slice(objStart, i + 1);
+            try {
+              JSON.parse(candidate);
+              validObjs.push(candidate);
+            } catch {}
+            objStart = -1;
+          }
+        }
+      }
+      if (validObjs.length > 0) {
+        return `{"beats":[${validObjs.join(',')}]}`;
       }
     }
     throw new Error('Invalid JSON from LLM');
@@ -185,8 +209,9 @@ export class ScriptStudioService {
 
     const errors: string[] = [];
     for (const model of models) {
-      const useJsonObj = jsonMode && !model.includes('gpt-oss');
-      const maxTokens = model.includes('qwen') ? 700 : 2000;
+      const isGptOss = model.includes('gpt-oss');
+      const useJsonObj = jsonMode && !isGptOss;
+      const maxTokens = model.includes('qwen') ? 850 : 3000;
       const attemptModes = useJsonObj ? [true, false] : [false];
 
       for (const withResponseFormat of attemptModes) {
@@ -200,15 +225,16 @@ export class ScriptStudioService {
                 { role: 'user', content: userPrompt }
               ],
               ...(withResponseFormat ? { response_format: { type: 'json_object' } } : {}),
+              ...(isGptOss ? { reasoning_effort: 'low' as any } : {}),
               max_tokens: maxTokens,
               temperature: 0.4
             });
             const content = completion?.choices?.[0]?.message?.content;
-            if (content) {
-              if (!jsonMode) return content;
-              return tryParseOrRepairJson(content);
+            if (!content || !content.trim()) {
+              throw new Error(`Empty response from ${model}`);
             }
-            break;
+            if (!jsonMode) return content;
+            return tryParseOrRepairJson(content);
           } catch (err: any) {
             const msg = err?.message || String(err);
             errors.push(`${model}: ${msg}`);
@@ -708,8 +734,8 @@ Rules:
 - BANNED PHRASES (NEVER USE): ${BANNED_PHRASES.join(', ')}.
 - NEVER claim to be a human expert giving health, legal, financial, or political advice.
 - Weave in the assigned "My Take" in first person ("I think...", "Here is my take...") if provided.
-- Every factual sentence MUST reference its matching factIds (e.g. ["F1"]).
-- Break into 6 to 8 concise beats of 3 to 6 seconds each (~12-22 words per beat).
+- Every factual sentence MUST reference its matching factIds in the "factIds" array ONLY (NEVER put ["F1"] inside "text"!).
+- Break into 5 to 6 concise beats of 3 to 6 seconds each (~14-24 words per beat).
 - Allowed visual types: ${allowedVisualTypes.join(', ')}. NEVER use the same visual type twice in a row.
 - Use "gta_image" (with a specific query like "GTA 6 Vice City beach trailer", "GTA 6 Lucia Jason", "GTA 6 Leonida map") for ~30% of beats so real GTA 6 / topic screenshots appear!
 - Use "ai_still" (with a vivid cinematic prompt) for ~15% of beats, "pexels_video" (concrete 2-4 word motion query like "miami neon night", "sports car highway") for ~20% of beats, and motion cards ("stat_card", "timeline", "comparison", "list_reveal", "location_card", "quote_card") for the rest.
