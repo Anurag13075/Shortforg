@@ -31,7 +31,8 @@ export class NarratorService {
   public static async synthesizeSpeech(
     text: string,
     outputMp3Path: string,
-    voiceKey: string = 'en-US-AndrewMultilingualNeural'
+    voiceKey: string = 'en-US-AndrewMultilingualNeural',
+    skipElevenLabs: boolean = false
   ): Promise<{ audioPath: string; duration: number } | null> {
     const cleanText = text.replace(/\s+/g, ' ').trim();
     if (!cleanText || cleanText.length < 4) return null;
@@ -44,7 +45,7 @@ export class NarratorService {
     const voiceCfg = NARRATOR_VOICES[voiceKey] || NARRATOR_VOICES['en-US-AndrewMultilingualNeural'];
 
     // 1. Optional ElevenLabs (highest realism when user provides ELEVENLABS_API_KEY)
-    if (CONFIG.ELEVENLABS_API_KEY) {
+    if (CONFIG.ELEVENLABS_API_KEY && !skipElevenLabs) {
       try {
         const res = await axios.post(
           `https://api.elevenlabs.io/v1/text-to-speech/${voiceCfg.elevenLabsId}`,

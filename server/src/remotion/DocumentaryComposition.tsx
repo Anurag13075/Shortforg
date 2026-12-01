@@ -268,7 +268,8 @@ const BeatScene: React.FC<{
   theme: { bg: string; accent: string; secondary: string };
   dur: number;
   isPatternInterrupt: boolean;
-}> = ({ beat, title, theme, dur, isPatternInterrupt }) => {
+  isChapterStart: boolean;
+}> = ({ beat, title, theme, dur, isPatternInterrupt, isChapterStart }) => {
   const frame = useCurrentFrame();
   const zoom = interpolate(frame, [0, Math.max(15, dur)], [isPatternInterrupt ? 1.03 : 1.0, isPatternInterrupt ? 1.09 : 1.06], {
     extrapolateRight: 'clamp'
@@ -316,7 +317,7 @@ const BeatScene: React.FC<{
         <ChapterTitleCard title={label} subtitle={title} accent={theme.accent} secondary={theme.secondary} bg={theme.bg} />
       ) : null}
 
-      <LowerThird chapterTitle={beat.chapterTitle} accent={theme.accent} />
+      {isChapterStart && <LowerThird chapterTitle={beat.chapterTitle} accent={theme.accent} />}
       <KeyPhraseCaption text={beat.text} emphasisWords={beat.emphasisWords || []} accent={theme.accent} />
     </AbsoluteFill>
   );
@@ -335,10 +336,11 @@ export const DocumentaryComposition: React.FC<DocumentaryProps> = ({ title, them
         const from = Math.max(0, Math.round(beat.startSec * fps));
         const dur = Math.max(15, Math.round((beat.endSec - beat.startSec) * fps));
         const isPatternInterrupt = idx > 0 && idx % 4 === 0;
+        const isChapterStart = idx === 0 || beats[idx - 1]?.chapterIndex !== beat.chapterIndex;
 
         return (
           <Sequence key={beat.id} from={from} durationInFrames={dur}>
-            <BeatScene beat={beat} title={title} theme={theme} dur={dur} isPatternInterrupt={isPatternInterrupt} />
+            <BeatScene beat={beat} title={title} theme={theme} dur={dur} isPatternInterrupt={isPatternInterrupt} isChapterStart={isChapterStart} />
           </Sequence>
         );
       })}

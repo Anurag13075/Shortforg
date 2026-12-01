@@ -131,7 +131,11 @@ export class ScriptStudioPipeline {
       beats,
       voiceProvider,
       voiceId: proj.voice_id || 'en-US-AndrewMultilingualNeural',
-      uploadedVoicePath: proj.voice_audio_path || undefined
+      uploadedVoicePath: proj.voice_audio_path || undefined,
+      onProgress: async (msg, pct) => {
+        await JobService.updateJob(jobId, { stage: 'voiceover', status: 'running', progress: pct, stage_message: msg });
+        await JobService.appendLog(jobId, 'info', `🎙️ ${msg}`);
+      }
     });
 
     const alignedBeats = voiceRes.alignedBeats;

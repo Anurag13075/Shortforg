@@ -33,7 +33,7 @@ export async function transcribeAudio(audioPath: string): Promise<TranscriptionR
     throw new Error('GROQ_API_KEY is not configured in .env');
   }
 
-  const groq = new Groq({ apiKey });
+  const groq = new Groq({ apiKey, timeout: 45000, maxRetries: 1 });
 
   if (!fs.existsSync(audioPath)) {
     throw new Error(`Audio file not found at: ${audioPath}`);

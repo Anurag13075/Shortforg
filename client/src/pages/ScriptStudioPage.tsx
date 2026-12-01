@@ -32,7 +32,9 @@ const PIPELINE_STAGES = [
 
 export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) => {
   const [projects, setProjects] = useState<any[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(() => {
+    try { return localStorage.getItem('shortsforge_active_script_id'); } catch { return null; }
+  });
   const [project, setProject] = useState<any | null>(null);
   const [step, setStep] = useState<number>(0);
   const [busy, setBusy] = useState(false);
@@ -55,7 +57,18 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
   const [dropNotes, setDropNotes] = useState('');
 
   useEffect(() => {
-    api.getScriptProjects().then(setProjects).catch(() => {});
+    api.getScriptProjects().then((list) => {
+      setProjects(list);
+      if (list.length > 0) {
+        const saved = (() => { try { return localStorage.getItem('shortsforge_active_script_id'); } catch { return null; } })();
+        const valid = saved && list.some((p: any) => p.id === saved);
+        if (valid) {
+          setActiveId(saved);
+        } else {
+          setActiveId(list[0].id);
+        }
+      }
+    }).catch(() => {});
     api.getLearnLessons().then(setLessons).catch(() => {});
     const checkHealth = () => {
       fetch('/api/health')
@@ -69,6 +82,10 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
   }, []);
 
   useEffect(() => {
+    try {
+      if (activeId) localStorage.setItem('shortsforge_active_script_id', activeId);
+      else localStorage.removeItem('shortsforge_active_script_id');
+    } catch {}
     if (!activeId) return;
     const load = () => {
       api.getScriptProject(activeId).then((p) => {

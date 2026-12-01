@@ -106,6 +106,7 @@ export class AudioLibraryService {
     voiceId: string;
     previewOnly?: boolean;
     uploadedVoicePath?: string;
+    onProgress?: (msg: string, pct: number) => Promise<void>;
   }): Promise<{
     audioPath: string;
     duration: number;
@@ -113,7 +114,7 @@ export class AudioLibraryService {
     alignedBeats: ScriptBeat[];
     isDraftVoice: boolean;
   }> {
-    const { projectId, beats, voiceProvider, voiceId, previewOnly, uploadedVoicePath } = params;
+    const { projectId, beats, voiceProvider, voiceId, previewOnly, uploadedVoicePath, onProgress } = params;
     const workDir = path.join(CONFIG.STORAGE_DIR, `script_${projectId}`);
     if (!fs.existsSync(workDir)) fs.mkdirSync(workDir, { recursive: true });
 
@@ -147,12 +148,16 @@ export class AudioLibraryService {
     const segMp3s: string[] = [];
     const elevenLabsKey = CONFIG.ELEVENLABS_API_KEY;
     const elevenLabsModel = (process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2').trim();
-    const useElevenLabs = Boolean(elevenLabsKey) && (voiceProvider === 'elevenlabs' || voiceProvider === 'edge_tts');
+    let useElevenLabs = Boolean(elevenLabsKey) && (voiceProvider === 'elevenlabs' || voiceProvider === 'edge_tts');
     const resolvedElevenId = NARRATOR_VOICES[voiceId]?.elevenLabsId || (/^[a-zA-Z0-9]{15,}$/.test(voiceId) ? voiceId : 'pNInz6obpgDQGcFmaJgB');
 
     for (let i = 0; i < paragraphs.length; i++) {
       const text = paragraphs[i].trim();
       if (!text) continue;
+      if (onProgress) {
+        const pct = 10 + Math.round((i / Math.max(1, paragraphs.length)) * 11);
+        await onProgress(`Synthesizing voiceover chapter ${i + 1}/${paragraphs.length}...`, pct);
+      }
       const segPath = path.join(workDir, `para_${previewOnly ? 'prev_' : ''}${i}.mp3`);
 
       let synthesized = false;
@@ -174,7 +179,7 @@ export class AudioLibraryService {
                 Accept: 'audio/mpeg'
               },
               responseType: 'arraybuffer',
-              timeout: 45000
+              timeout: 30000
             }
           );
           fs.writeFileSync(segPath, Buffer.from(res.data));
@@ -182,12 +187,16 @@ export class AudioLibraryService {
             synthesized = true;
           }
         } catch (err: any) {
-          console.warn(`ElevenLabs TTS failed on paragraph ${i + 1}, falling back to edge-tts:`, err?.message || err);
+          const msg = err?.message || String(err);
+          console.warn(`ElevenLabs TTS failed on paragraph ${i + 1}, falling back:`, msg);
+          if (/401|402|403|429|quota/i.test(msg)) {
+            useElevenLabs = false;
+          }
         }
       }
 
       if (!synthesized) {
-        const tts = await NarratorService.synthesizeSpeech(text, segPath, voiceId);
+        const tts = await NarratorService.synthesizeSpeech(text, segPath, voiceId, true);
         if (!tts) {
           throw new Error(`TTS synthesis failed on paragraph ${i + 1}. Ensure edge-tts or ELEVENLABS_API_KEY is available.`);
         }
@@ -206,11 +215,19 @@ export class AudioLibraryService {
 
     if (segMp3s.length === 0) throw new Error('No voiceover segments were synthesized.');
 
+    if (onProgress) {
+      await onProgress('Merging voiceover & running Whisper word alignment...', 22);
+    }
     const listFile = path.join(workDir, 'voice_concat.txt');
     fs.writeFileSync(listFile, segMp3s.map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'), 'utf-8');
     await this.runFfmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', finalVoicePath]);
 
-    const tr = await transcribeAudio(finalVoicePath);
+    let tr = { words: [] as Array<{ word: string; start: number; end: number }> };
+    try {
+      tr = await transcribeAudio(finalVoicePath);
+    } catch (err: any) {
+      console.warn('Whisper alignment warning, using proportional timing:', err?.message || err);
+    }
     const meta = await FFmpegService.getVideoMetadata(finalVoicePath);
     return {
       audioPath: finalVoicePath,
