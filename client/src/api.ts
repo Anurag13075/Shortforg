@@ -583,6 +583,10 @@ export const api = {
     request<any>(`/api/script-studio/${id}/render`, { method: 'POST' }),
   cancelScriptJob: (id: string) =>
     request<any>(`/api/script-studio/${id}/cancel`, { method: 'POST' }),
+  deleteScriptProject: (id: string) =>
+    request<any>(`/api/script-studio/${id}`, { method: 'DELETE' }),
+  cleanupActiveScriptJobs: () =>
+    request<any>('/api/script-studio/cleanup-active', { method: 'POST' }),
   getScriptVideoUrl: (id: string) => `/api/script-studio/${id}/video`,
   recordRetentionLesson: (id: string, dropTimestamp: number, notes: string) =>
     request<any>(`/api/script-studio/${id}/learn`, { method: 'POST', body: JSON.stringify({ dropTimestamp, notes }) }),

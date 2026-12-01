@@ -134,6 +134,45 @@ scriptStudioRouter.post('/autopilot', async (req: Request, res: Response) => {
   }
 });
 
+scriptStudioRouter.post('/cleanup-active', async (_req: Request, res: Response) => {
+  try {
+    const now = new Date().toISOString();
+    await db.run(
+      "UPDATE jobs SET status = 'failed', stage = 'cancelled', error = 'Stopped by user', stage_message = 'Stopped by user', updated_at = ? WHERE status IN ('queued', 'running') AND type IN ('script_render', 'script_autopilot', 'longform_legacy')",
+      now
+    );
+    await db.run(
+      "UPDATE script_projects SET status = 'idea', updated_at = ? WHERE status = 'rendering'",
+      now
+    );
+    await db.run(
+      "UPDATE longform_projects SET status = 'failed', error_message = 'Stopped by user', updated_at = ? WHERE status IN ('pending', 'processing', 'rendering', 'queued')",
+      now
+    );
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+scriptStudioRouter.delete('/:id', async (req: Request, res: Response) => {
+  try {
+    const id = String(req.params.id);
+    const job = await JobService.getLatestJobForTarget(id);
+    if (job && (job.status === 'queued' || job.status === 'running')) {
+      await JobService.updateJob(job.id, { status: 'failed', stage: 'cancelled', error: 'Deleted by user', stage_message: 'Deleted by user' });
+    }
+    const workDir = path.join(CONFIG.STORAGE_DIR, `script_${id}`);
+    if (fs.existsSync(workDir)) {
+      try { fs.rmSync(workDir, { recursive: true, force: true }); } catch {}
+    }
+    await db.run('DELETE FROM script_projects WHERE id = ?', id);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 scriptStudioRouter.post('/:id/cancel', async (req: Request, res: Response) => {
   try {
     const job = await JobService.getLatestJobForTarget(String(req.params.id));

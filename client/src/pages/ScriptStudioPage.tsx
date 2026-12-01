@@ -188,10 +188,51 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
     if (!activeId) return;
     try {
       await api.cancelScriptJob(activeId);
-      onToast('Job cancelled.', 'info');
+      onToast('Job stopped.', 'info');
       const p = await api.getScriptProject(activeId);
       setProject(p);
     } catch (e: any) { onToast(e.message, 'error'); }
+  };
+
+  const handleDeleteProject = async (idToDelete?: string) => {
+    const targetId = idToDelete || activeId;
+    if (!targetId) return;
+    try {
+      await api.deleteScriptProject(targetId);
+      const remaining = projects.filter((p) => p.id !== targetId);
+      setProjects(remaining);
+      if (activeId === targetId) {
+        setActiveId(remaining[0]?.id || null);
+        if (!remaining[0]) setProject(null);
+      }
+      onToast('Pipeline stopped & deleted.', 'info');
+    } catch (e: any) { onToast(e.message, 'error'); }
+  };
+
+  const handleCleanupAllActive = async () => {
+    setBusy(true);
+    try {
+      await api.cleanupActiveScriptJobs();
+      const list = await api.getScriptProjects();
+      setProjects(list);
+      if (activeId) {
+        const p = await api.getScriptProject(activeId).catch(() => null);
+        setProject(p);
+      }
+      onToast('All running/queued pipelines stopped & cleaned!', 'success');
+    } catch (e: any) { onToast(e.message, 'error'); } finally { setBusy(false); }
+  };
+
+  const handleStartNew = () => {
+    setActiveId(null);
+    setProject(null);
+    setTopic('');
+    setBeats([]);
+    setResearchUrls('');
+    setResearchNotes('');
+    setMyTakes(['', '', '']);
+    setStep(0);
+    onToast('Ready to start a brand new video!', 'info');
   };
 
   const handleSaveMyTakes = async () => {
@@ -325,12 +366,35 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
             1-Click Auto-Create or Step-by-Step: Real GTA 6 Visuals + AI Scene Art + Pexels B-Roll + -14 LUFS Audio + Vision QC
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={handleStartNew}
+            className="px-3 py-2 rounded-xl bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-200 text-xs font-semibold cursor-pointer"
+          >
+            + Start New
+          </button>
+          <button
+            onClick={handleCleanupAllActive}
+            disabled={busy}
+            className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 text-xs font-semibold cursor-pointer"
+            title="Stop all queued or running pipelines"
+          >
+            Stop All Active
+          </button>
+          {activeId && (
+            <button
+              onClick={() => handleDeleteProject(activeId)}
+              className="px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-200 text-xs font-semibold cursor-pointer"
+              title="Stop and delete this project"
+            >
+              Delete
+            </button>
+          )}
           {projects.length > 0 && (
             <select
               value={activeId || ''}
               onChange={(e) => { setActiveId(e.target.value || null); if (!e.target.value) setProject(null); }}
-              className="bg-black/50 border border-white/[0.12] rounded-xl px-3 py-2 text-xs text-white max-w-[280px]"
+              className="bg-black/50 border border-white/[0.12] rounded-xl px-3 py-2 text-xs text-white max-w-[260px]"
             >
               <option value="">+ New Script Project</option>
               {projects.map((p) => (
@@ -414,11 +478,17 @@ export const ScriptStudioPage: React.FC<ScriptStudioPageProps> = ({ onToast }) =
               {isJobRunning && (
                 <button
                   onClick={handleCancelJob}
-                  className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-red-500/20 text-zinc-300 hover:text-red-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-amber-500/20 text-zinc-300 hover:text-amber-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
-                  <XCircle className="w-3.5 h-3.5" /> Cancel
+                  <XCircle className="w-3.5 h-3.5" /> Stop
                 </button>
               )}
+              <button
+                onClick={() => handleDeleteProject(project.id)}
+                className="px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 text-red-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <XCircle className="w-3.5 h-3.5" /> Stop & Delete
+              </button>
             </div>
           </div>
 
