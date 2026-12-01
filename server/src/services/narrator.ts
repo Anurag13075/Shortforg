@@ -119,6 +119,42 @@ export class NarratorService {
       } catch {}
     }
 
+    // 3. Zero-dependency HTTP TTS fallback (StreamElements -> Google Translate TTS)
+    try {
+      const seRes = await axios.get('https://api.streamelements.com/kappa/v2/speech', {
+        params: { voice: 'Brian', text: cleanText.slice(0, 900) },
+        responseType: 'arraybuffer',
+        timeout: 20000
+      });
+      const buf = Buffer.from(seRes.data);
+      if (buf.length > 1000) {
+        fs.writeFileSync(outputMp3Path, buf);
+        const meta = await FFmpegService.getVideoMetadata(outputMp3Path);
+        return { audioPath: outputMp3Path, duration: Math.max(1.5, meta.duration || 4) };
+      }
+    } catch (err: any) {
+      console.warn('StreamElements TTS fallback failed:', err?.message || err);
+    }
+
+    try {
+      const gtRes = await axios.get('https://translate.google.com/translate_tts', {
+        params: { ie: 'UTF-8', client: 'tw-ob', tl: 'en', q: cleanText.slice(0, 200) },
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        responseType: 'arraybuffer',
+        timeout: 15000
+      });
+      const buf = Buffer.from(gtRes.data);
+      if (buf.length > 500) {
+        fs.writeFileSync(outputMp3Path, buf);
+        const meta = await FFmpegService.getVideoMetadata(outputMp3Path);
+        return { audioPath: outputMp3Path, duration: Math.max(1.5, meta.duration || 4) };
+      }
+    } catch (err: any) {
+      console.warn('Google TTS fallback failed:', err?.message || err);
+    }
+
+    return null;
+
     return null;
   }
 }

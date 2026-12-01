@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -254,6 +255,54 @@ export class ScriptStudioPipeline {
     const entryPoint = fs.existsSync(srcEntry) ? srcEntry : distEntry;
     const bundleLocation = await bundle({ entryPoint });
 
+    // Start local HTTP static server for STORAGE_DIR so Remotion Chromium never blocks file:// URLs
+    const mediaServer = http.createServer((req, res) => {
+      const reqPath = decodeURIComponent((req.url || '/').split('?')[0]).replace(/^\/+/, '');
+      const fullPath = path.resolve(CONFIG.STORAGE_DIR, reqPath);
+      if (!fullPath.startsWith(path.resolve(CONFIG.STORAGE_DIR)) || !fs.existsSync(fullPath)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      const mime = ext === '.mp4' ? 'video/mp4' : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      const stat = fs.statSync(fullPath);
+      const range = req.headers.range;
+      if (range) {
+        const [s, e] = range.replace(/bytes=/, '').split('-');
+        const start = parseInt(s, 10);
+        const end = e ? parseInt(e, 10) : stat.size - 1;
+        res.writeHead(206, {
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': end - start + 1,
+          'Content-Type': mime
+        });
+        fs.createReadStream(fullPath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, { 'Content-Length': stat.size, 'Content-Type': mime, 'Accept-Ranges': 'bytes' });
+        fs.createReadStream(fullPath).pipe(res);
+      }
+    });
+
+    await new Promise<void>((resolve) => mediaServer.listen(0, '127.0.0.1', resolve));
+    const mediaPort = (mediaServer.address() as any).port;
+    const toHttpMediaUrl = (fileUri?: string) => {
+      if (!fileUri) return undefined;
+      const abs = fileUri.replace(/^file:\/\//i, '');
+      const rel = path.relative(CONFIG.STORAGE_DIR, abs).replace(/\\/g, '/');
+      return `http://127.0.0.1:${mediaPort}/${rel}`;
+    };
+
+    const httpRemotionBeats = remotionBeats.map((b) => ({
+      ...b,
+      visual: {
+        ...b.visual,
+        localVideoUrl: toHttpMediaUrl(b.visual.localVideoUrl),
+        localImageUrl: toHttpMediaUrl(b.visual.localImageUrl)
+      }
+    }));
+
     const seed: StyleSeed = JSON.parse(proj.style_seed || '{}');
     const theme = THEME_PRESETS[seed.theme || 'vice_neon'] || THEME_PRESETS.vice_neon;
     const outline = JSON.parse(proj.outline_json || '{}');
@@ -261,86 +310,101 @@ export class ScriptStudioPipeline {
     const inputProps = {
       title: pkg.titles?.[0] || proj.title || proj.topic,
       theme,
-      beats: remotionBeats,
+      beats: httpRemotionBeats,
       nextVideoTease: outline.outroTease || ''
     };
 
-    const composition = await selectComposition({
-      serveUrl: bundleLocation,
-      id: 'DocumentaryMaster',
-      inputProps
-    });
-
     const rawVideoPath = path.join(workDir, 'remotion_raw.mp4');
-    const envConc = (process.env.REMOTION_CONCURRENCY || 'auto').trim();
-    const concurrency = envConc === 'auto' ? Math.max(1, Math.min(4, os.cpus().length)) : Math.max(1, parseInt(envConc, 10) || 2);
-
-    await renderMedia({
-      composition,
-      serveUrl: bundleLocation,
-      codec: 'h264',
-      outputLocation: rawVideoPath,
-      inputProps,
-      concurrency,
-      licenseKey: 'free-license'
-    } as any);
-
-    // Final High-Profile Encode (H.264 High, preset slow, CRF 17, yuv420p, faststart, AAC 320k)
-    await JobService.updateJob(jobId, { stage: 'final_encode', progress: 78, stage_message: 'Final High-Profile H.264 encode (CRF 17)...' });
-    const finalMasterPath = path.join(workDir, 'script_master.mp4');
-    await this.runFfmpeg([
-      '-y',
-      '-i', rawVideoPath,
-      '-i', masteredAudioPath,
-      '-map', '0:v:0',
-      '-map', '1:a:0',
-      '-c:v', 'libx264',
-      '-profile:v', 'high',
-      '-preset', 'slow',
-      '-crf', '17',
-      '-pix_fmt', 'yuv420p',
-      '-c:a', 'copy',
-      '-movflags', '+faststart',
-      '-shortest',
-      finalMasterPath
-    ]);
-
-    // Render 3 Remotion Thumbnail Variants (1280x720)
-    await JobService.updateJob(jobId, { stage: 'thumbnails', progress: 86, stage_message: 'Rendering 3 Remotion thumbnail concepts (1280x720)...' });
-    const thumbConcepts: any[] = pkg.thumbnailConcepts || [
-      { headline: 'HIDDEN TRUTH', sublabel: 'GTA 6', accent: theme.accent }
-    ];
     const renderedThumbs: any[] = [];
-    for (let tIdx = 0; tIdx < Math.min(3, thumbConcepts.length); tIdx++) {
-      const tc = thumbConcepts[tIdx];
-      const thumbOut = path.join(workDir, `thumb_${tIdx}.png`);
-      const thumbComp = await selectComposition({
+
+    try {
+      const composition = await selectComposition({
         serveUrl: bundleLocation,
-        id: 'ThumbnailStill',
-        inputProps: {
-          headline: tc.headline || 'GTA 6',
-          sublabel: tc.sublabel || '',
-          accent: tc.accent || theme.accent,
-          bg: theme.bg
-        }
+        id: 'DocumentaryMaster',
+        inputProps
       });
-      await renderStill({
-        composition: thumbComp,
+
+      const envConc = (process.env.REMOTION_CONCURRENCY || 'auto').trim();
+      const concurrency = envConc === 'auto' ? Math.max(1, Math.min(4, os.cpus().length)) : Math.max(1, parseInt(envConc, 10) || 2);
+      let lastReportedPct = 50;
+
+      await renderMedia({
+        composition,
         serveUrl: bundleLocation,
-        output: thumbOut,
-        inputProps: {
-          headline: tc.headline || 'GTA 6',
-          sublabel: tc.sublabel || '',
-          accent: tc.accent || theme.accent,
-          bg: theme.bg
+        codec: 'h264',
+        outputLocation: rawVideoPath,
+        inputProps,
+        concurrency,
+        licenseKey: 'free-license',
+        onProgress: ({ progress }: { progress: number }) => {
+          const mapped = 50 + Math.round(progress * 26);
+          if (mapped >= lastReportedPct + 4) {
+            lastReportedPct = mapped;
+            JobService.updateJob(jobId, { stage: 'remotion_render', progress: mapped, stage_message: `Rendering 1080p video (${Math.round(progress * 100)}%)...` }).catch(() => {});
+          }
         }
-      });
-      let storedThumb = path.relative(CONFIG.STORAGE_DIR, thumbOut).replace(/\\/g, '/');
-      if (ObjectStorageService.isEnabled()) {
-        storedThumb = await ObjectStorageService.uploadFile(thumbOut, `script_projects/${scriptProjectId}/thumb_${tIdx}.png`, 'image/png').catch(() => storedThumb);
+      } as any);
+
+      // Final High-Profile Encode (H.264 High, preset slow, CRF 17, yuv420p, faststart, AAC 320k)
+      await JobService.updateJob(jobId, { stage: 'final_encode', progress: 78, stage_message: 'Final High-Profile H.264 encode (CRF 17)...' });
+      const finalMasterPath = path.join(workDir, 'script_master.mp4');
+      await this.runFfmpeg([
+        '-y',
+        '-i', rawVideoPath,
+        '-i', masteredAudioPath,
+        '-map', '0:v:0',
+        '-map', '1:a:0',
+        '-c:v', 'libx264',
+        '-profile:v', 'high',
+        '-preset', 'slow',
+        '-crf', '17',
+        '-pix_fmt', 'yuv420p',
+        '-c:a', 'copy',
+        '-movflags', '+faststart',
+        '-shortest',
+        finalMasterPath
+      ]);
+
+      // Render 3 Remotion Thumbnail Variants (1280x720)
+      await JobService.updateJob(jobId, { stage: 'thumbnails', progress: 86, stage_message: 'Rendering 3 Remotion thumbnail concepts (1280x720)...' });
+      const thumbConcepts: any[] = pkg.thumbnailConcepts || [
+        { headline: 'HIDDEN TRUTH', sublabel: 'GTA 6', accent: theme.accent }
+      ];
+      for (let tIdx = 0; tIdx < Math.min(3, thumbConcepts.length); tIdx++) {
+        const tc = thumbConcepts[tIdx];
+        const thumbOut = path.join(workDir, `thumb_${tIdx}.png`);
+        const thumbComp = await selectComposition({
+          serveUrl: bundleLocation,
+          id: 'ThumbnailStill',
+          inputProps: {
+            headline: tc.headline || 'GTA 6',
+            sublabel: tc.sublabel || '',
+            accent: tc.accent || theme.accent,
+            bg: theme.bg
+          }
+        });
+        await renderStill({
+          composition: thumbComp,
+          serveUrl: bundleLocation,
+          output: thumbOut,
+          inputProps: {
+            headline: tc.headline || 'GTA 6',
+            sublabel: tc.sublabel || '',
+            accent: tc.accent || theme.accent,
+            bg: theme.bg
+          }
+        });
+        let storedThumb = path.relative(CONFIG.STORAGE_DIR, thumbOut).replace(/\\/g, '/');
+        if (ObjectStorageService.isEnabled()) {
+          storedThumb = await ObjectStorageService.uploadFile(thumbOut, `script_projects/${scriptProjectId}/thumb_${tIdx}.png`, 'image/png').catch(() => storedThumb);
+        }
+        renderedThumbs.push({ ...tc, path: storedThumb });
       }
-      renderedThumbs.push({ ...tc, path: storedThumb });
+    } finally {
+      try { mediaServer.close(); } catch {}
     }
+
+    const finalMasterPath = path.join(workDir, 'script_master.mp4');
 
     // QC Gate
     await JobService.updateJob(jobId, { stage: 'qc_gate', progress: 92, stage_message: 'Running Vision & Audio QC gate...' });
