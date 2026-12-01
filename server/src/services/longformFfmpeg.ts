@@ -66,6 +66,232 @@ Dialogue: 0,0:00:00.55,0:00:04.50,ChapterBanner,,0,0,0,,{\\fad(250,450)} ${clean
   }
 
   /**
+   * Generates lower-third chapter card + timed commentary subtitles for transformative 16:9 chapters
+   */
+  public static generateTransformativeChapterAss(params: {
+    chapterTitle: string;
+    hookText?: string;
+    commentary: string;
+    duration: number;
+    outputPath: string;
+    chapterIndex?: number;
+    totalChapters?: number;
+  }): string {
+    const cleanTitle = params.chapterTitle.replace(/"/g, '').trim().toUpperCase();
+    const rawHook = (params.hookText || '').replace(/"/g, '').trim().toUpperCase();
+    const partPrefix = params.chapterIndex && params.totalChapters ? `PART ${params.chapterIndex}/${params.totalChapters}  •  ` : '';
+    const cleanHook = `${partPrefix}${rawHook}`.trim();
+
+    const formatTs = (sec: number) => {
+      const s = Math.max(0, sec);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const rem = (s % 60).toFixed(2).padStart(5, '0');
+      return `${h}:${String(m).padStart(2, '0')}:${rem}`;
+    };
+
+    const words = params.commentary.replace(/["\r\n]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+    const chunks: string[] = [];
+    for (let i = 0; i < words.length; i += 6) {
+      chunks.push(words.slice(i, i + 6).join(' '));
+    }
+
+    const usableDur = Math.max(2, params.duration - 0.4);
+    const secPerChunk = chunks.length > 0 ? usableDur / chunks.length : usableDur;
+    const subDialogues = chunks.map((chunk, idx) => {
+      const st = 0.25 + idx * secPerChunk;
+      const en = Math.min(params.duration - 0.1, st + secPerChunk);
+      return `Dialogue: 1,${formatTs(st)},${formatTs(en)},CommentarySub,,0,0,0,,{\\fad(120,120)} ${chunk} `;
+    });
+
+    const assContent = `[Script Info]
+Title: Transformative Documentary Chapter
+ScriptType: v4.00+
+WrapStyle: 1
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: ChapterBanner,Anton,48,&H00FFFFFF,&H00000000,&H00000000,&HC0101018,-1,0,0,0,100,100,2,0,3,14,0,1,85,85,145,1
+Style: HookBadge,Anton,30,&H0000E5FF,&H00000000,&H00000000,&HD00B0B12,-1,0,0,0,100,100,2,0,3,10,0,1,85,85,212,1
+Style: CommentarySub,Anton,46,&H00FFFFFF,&H00000000,&H00000000,&HD0080810,-1,0,0,0,100,100,1,0,3,14,0,2,140,140,56,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+${cleanHook ? `Dialogue: 0,0:00:00.35,0:00:04.20,HookBadge,,0,0,0,,{\\fad(250,400)} ${cleanHook} ` : ''}
+Dialogue: 0,0:00:00.45,0:00:04.50,ChapterBanner,,0,0,0,,{\\fad(250,400)} ${cleanTitle} 
+${subDialogues.join('\n')}
+`;
+
+    fs.writeFileSync(params.outputPath, assContent, 'utf-8');
+    return params.outputPath;
+  }
+
+  /**
+   * Renders a YouTube-policy-safe Transformative Chapter:
+   * - Rapid 4s muted visual micro-cuts across [startTime, endTime] with alternating Ken Burns zoom & crop
+   * - Original ElevenLabs/neural commentary at -14 LUFS + synthesized transition whoosh + ambient bed
+   * - Animated chapter lower-third + commentary captions
+   */
+  public static async renderTransformativeChapter(params: {
+    sourceVideoPath: string;
+    startTime: number;
+    endTime: number;
+    narratorAudioPath: string;
+    duration: number;
+    chapterTitle: string;
+    hookText?: string;
+    commentary: string;
+    chapterIndex?: number;
+    totalChapters?: number;
+    outputPath: string;
+    onProgress?: (percent: number) => void;
+  }): Promise<string> {
+    const {
+      sourceVideoPath, startTime, endTime, narratorAudioPath, duration,
+      chapterTitle, hookText, commentary, chapterIndex, totalChapters, outputPath
+    } = params;
+
+    const totalDur = Math.max(4.0, duration + 0.5);
+    const durStr = totalDur.toFixed(2);
+    const fadeOutStart = Math.max(0.2, totalDur - 0.35).toFixed(2);
+
+    const cutLen = 4.0;
+    const numCuts = Math.max(1, Math.min(12, Math.ceil(totalDur / cutLen)));
+    const sourceWindow = Math.max(cutLen, endTime - startTime);
+    const tmpDir = path.dirname(outputPath);
+    const microPaths: string[] = [];
+
+    // 1. Extract rapid 4s muted zoomed micro-cuts so no >4s continuous third-party clip is ever reused
+    for (let c = 0; c < numCuts; c++) {
+      const thisDur = c === numCuts - 1 ? Math.max(1.2, totalDur - c * cutLen) : cutLen;
+      const offsetInWin = numCuts > 1 ? ((sourceWindow - Math.min(sourceWindow, thisDur)) * c) / (numCuts - 1) : 0;
+      const clipStart = Math.max(0, startTime + offsetInWin);
+      const microPath = path.join(tmpDir, `${path.basename(outputPath, '.mp4')}_cut_${c}.mp4`);
+      const zoomDir = c % 2 === 0 ? `1+0.07*t/${thisDur.toFixed(2)}` : `1.07-0.06*t/${thisDur.toFixed(2)}`;
+
+      await new Promise<void>((resolve, reject) => {
+        const args = [
+          '-y',
+          '-ss', clipStart.toFixed(2),
+          '-i', sourceVideoPath,
+          '-t', thisDur.toFixed(2),
+          '-an',
+          '-vf', `scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,scale=w='trunc(1920*(${zoomDir})/2)*2':h=-2:eval=frame,crop=1920:1080,fps=30,setsar=1,eq=contrast=1.08:saturation=1.10,vignette=PI/6`,
+          '-threads', '2',
+          '-c:v', 'libx264',
+          '-preset', 'veryfast',
+          '-crf', '21',
+          '-pix_fmt', 'yuv420p',
+          microPath
+        ];
+        const child = spawn('ffmpeg', args);
+        let stderr = '';
+        child.stderr.on('data', (d) => { stderr += d.toString(); });
+        child.on('close', (code) => (code === 0 && fs.existsSync(microPath) ? resolve() : reject(new Error(stderr.slice(-250)))));
+        child.on('error', reject);
+      });
+      microPaths.push(microPath);
+    }
+
+    const concatVisualPath = path.join(tmpDir, `${path.basename(outputPath, '.mp4')}_vis.mp4`);
+    const concatTxt = path.join(tmpDir, `${path.basename(outputPath, '.mp4')}_vis.txt`);
+    fs.writeFileSync(concatTxt, microPaths.map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'), 'utf-8');
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', concatTxt, '-c', 'copy', concatVisualPath]);
+      child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`Micro-cut concat failed (${code})`))));
+      child.on('error', reject);
+    });
+
+    // Cleanup micro cuts immediately
+    for (const mp of microPaths) { try { fs.unlinkSync(mp); } catch {} }
+    try { fs.unlinkSync(concatTxt); } catch {}
+
+    // 2. Composite captions, chapter card, voiceover (-14 LUFS), transition whoosh SFX & ambient bed
+    const assPath = outputPath.replace(/\.mp4$/, '_tr.ass');
+    this.generateTransformativeChapterAss({
+      chapterTitle,
+      hookText,
+      commentary,
+      duration: totalDur,
+      outputPath: assPath,
+      chapterIndex,
+      totalChapters
+    });
+
+    const fontsDir = this.getFontsDir();
+    const fontsDirParam = fontsDir ? `:fontsdir=${this.escapeFilterPath(fontsDir)}` : '';
+    const escapedAss = this.escapeFilterPath(assPath);
+
+    const buildAndRun = (withSubs: boolean) => new Promise<string>((resolve, reject) => {
+      const vf = withSubs
+        ? `[0:v]subtitles=${escapedAss}${fontsDirParam},fade=t=in:st=0:d=0.25,fade=t=out:st=${fadeOutStart}:d=0.30[vout]`
+        : `[0:v]fade=t=in:st=0:d=0.25,fade=t=out:st=${fadeOutStart}:d=0.30[vout]`;
+
+      // Audio: voiceover (-14 LUFS) + transition whoosh burst (0.0-0.5s filtered noise) + subtle ambient bed (-25 dB)
+      const filterComplex = [
+        vf,
+        `[1:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=200|200,apad=pad_dur=0.4,loudnorm=I=-14:TP=-1.0:LRA=7[vo]`,
+        `anoisesrc=d=0.45:c=pink:r=48000,bandpass=f=700:width_type=h:w=500,afade=t=in:st=0:d=0.08,afade=t=out:st=0.22:d=0.23,volume=-16dB,aformat=sample_rates=48000:channel_layouts=stereo[whoosh]`,
+        `sine=f=55:d=${durStr}[s1]`,
+        `sine=f=82.41:d=${durStr}[s2]`,
+        `[s1][s2]amix=inputs=2:normalize=0,lowpass=f=220,volume=-27dB,aformat=sample_rates=48000:channel_layouts=stereo[bed]`,
+        `[vo][whoosh][bed]amix=inputs=3:duration=first:dropout_transition=0,afade=t=in:st=0:d=0.15,afade=t=out:st=${fadeOutStart}:d=0.25[aout]`
+      ].join(';');
+
+      const args = [
+        '-y',
+        '-i', concatVisualPath,
+        '-i', narratorAudioPath,
+        '-t', durStr,
+        '-filter_complex', filterComplex,
+        '-map', '[vout]',
+        '-map', '[aout]',
+        '-threads', '2',
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-crf', '20',
+        '-c:a', 'aac',
+        '-b:a', '192k',
+        '-ar', '48000',
+        '-ac', '2',
+        '-pix_fmt', 'yuv420p',
+        '-g', '30',
+        '-keyint_min', '30',
+        outputPath
+      ];
+
+      const child = spawn('ffmpeg', args);
+      let stderr = '';
+      child.stderr.on('data', (d) => {
+        const text = d.toString();
+        stderr += text;
+        const m = text.match(/time=(\d+):(\d+):(\d+\.\d+)/);
+        if (m && params.onProgress) {
+          const secs = parseFloat(m[1]) * 3600 + parseFloat(m[2]) * 60 + parseFloat(m[3]);
+          params.onProgress(Math.min(99, Math.round((secs / totalDur) * 100)));
+        }
+      });
+      child.on('close', (code) => (code === 0 && fs.existsSync(outputPath) ? resolve(outputPath) : reject(new Error(stderr.slice(-300)))));
+      child.on('error', reject);
+    });
+
+    try {
+      await buildAndRun(true);
+    } catch {
+      await buildAndRun(false);
+    } finally {
+      try { fs.unlinkSync(concatVisualPath); } catch {}
+      try { fs.unlinkSync(assPath); } catch {}
+    }
+
+    return outputPath;
+  }
+
+  /**
    * Generates a clean editorial kinetic overlay for Cold-Open Intro, Chapter Bridges, and Outro
    */
   public static generateBridgeAss(params: {

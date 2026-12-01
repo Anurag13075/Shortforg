@@ -559,6 +559,7 @@ export interface LongformChapter {
   duration: number;
   hook_text?: string;
   summary?: string;
+  commentary?: string;
   intro_narration?: string;
   bridge_narration?: string;
   outro_narration?: string;

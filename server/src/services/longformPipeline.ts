@@ -418,6 +418,7 @@ export class LongformPipelineService {
       end_time: number;
       hook_text: string;
       summary: string;
+      commentary?: string;
       bridge_narration?: string;
     }>;
   }> {
@@ -426,7 +427,7 @@ export class LongformPipelineService {
       throw new Error('GROQ_API_KEY is not configured in .env');
     }
 
-    const groq = new Groq({ apiKey });
+    const groq = new Groq({ apiKey, timeout: 40000, maxRetries: 1 });
 
     // Prepare rich timestamped source summaries so the AI Director sees the full arc
     const sourcesSummary = sources.map((src) => {
@@ -474,11 +475,12 @@ CRITICAL DIRECTING PRINCIPLES:
 4. ACCURATE TIMESTAMPS:
    - "start_time" and "end_time" must be in seconds within that source video's total duration.
    - "source_index" must match the 0-based source video index.
-5. TITLE, ON-SCREEN HOOKS & DOCUMENTARY NARRATION:
+5. TITLE, ON-SCREEN HOOKS & ORIGINAL TRANSFORMATIVE COMMENTARY:
    - Main Title: High-CTR, under 60 characters, curiosity-driven, grounded in the videos.
    - Each chapter must have a punchy 2-4 word "hook_text" displayed on-screen.
    - "intro_narration": A sharp 2-sentence Cold-Open Hook (20-30 words). ZERO fluff ("Hey guys", "Welcome back"). Dive straight into the core mystery/stakes.
-   - "bridge_narration" (for Chapters 2+): A natural 1-sentence spoken transition (10-16 words) connecting the previous chapter into this one so it feels like ONE cohesive documentary.
+   - "commentary" (REQUIRED for EVERY chapter): 55-80 words of original, opinionated first-person analytical commentary explaining, reacting to, or critiquing what happens in this scene—written so our narrator voices over muted rapid visual cuts (satisfies YouTube Fair Use & Reused Content rules!).
+   - "bridge_narration" (for Chapters 2+): A natural 1-sentence spoken transition (10-16 words).
    - "outro_narration": A tight 1-2 sentence closing takeaway (15-22 words).
 
 OUTPUT FORMAT: Return STRICT JSON ONLY:
@@ -495,6 +497,7 @@ OUTPUT FORMAT: Return STRICT JSON ONLY:
       "end_time": 85.0,
       "hook_text": "SHORT PUNCHY HOOK",
       "summary": "How this chapter hooks the viewer and leads into Chapter 2.",
+      "commentary": "Original 55-80 word spoken commentary analyzing this exact gameplay/scene...",
       "bridge_narration": ""
     }
   ]
@@ -505,74 +508,96 @@ TARGET DURATION: ${targetDurationSeconds} seconds (~${Math.round(targetDurationS
 AVAILABLE SOURCE VIDEOS (${sources.length} total):
 ${sourcesSummary}
 
-Analyze all ${sources.length} videos and synthesize a complete 7-10 chapter cohesive video in valid JSON format.`;
+Analyze all ${sources.length} videos and synthesize a complete 5-7 chapter cohesive transformative commentary video in valid JSON format.`;
 
     const candidateModels = [
-      'qwen/qwen3.8-27b',
       'openai/gpt-oss-120b',
-      'openai/gpt-oss-20b'
+      'openai/gpt-oss-20b',
+      'qwen/qwen3.8-27b'
     ];
 
     let lastError: any;
 
     for (const model of candidateModels) {
-      try {
-        const completion = await groq.chat.completions.create({
-          model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-          ],
-          response_format: { type: 'json_object' },
-          max_tokens: 4096,
-          temperature: 0.3
-        });
+      const isGptOss = model.includes('gpt-oss');
+      const maxTokens = model.includes('qwen') ? 900 : 3200;
+      let retries = 0;
+      while (true) {
+        try {
+          const completion = await groq.chat.completions.create({
+            model,
+            messages: [
+              { role: 'system', content: `${systemPrompt}\nRespond with ONLY valid JSON.` },
+              { role: 'user', content: userPrompt }
+            ],
+            ...(!isGptOss ? { response_format: { type: 'json_object' } } : {}),
+            ...(isGptOss ? { reasoning_effort: 'low' as any } : {}),
+            max_tokens: maxTokens,
+            temperature: 0.3
+          });
 
-        const content = completion?.choices?.[0]?.message?.content;
-        if (content) {
-          const parsed = JSON.parse(content);
-          if (parsed && Array.isArray(parsed.chapters) && parsed.chapters.length > 0) {
-            // Validate, sanitize, and snap timestamps to natural speech pauses / sentence boundaries
-            const sanitizedChapters = parsed.chapters.map((ch: any) => {
-              const srcIdx = Math.max(0, Math.min(sources.length - 1, Number(ch.source_index) || 0));
-              const src = sources[srcIdx];
-              const maxDur = src?.duration || 300;
-              let start = Math.max(0, Number(ch.start_time) || 10);
-              let end = Number(ch.end_time) || start + 60;
-              if (end <= start) end = start + 50;
-              if (end > maxDur) {
-                end = Math.max(15, maxDur - 2);
-                start = Math.max(0, end - 60);
-              }
-              const words = src?.transcript?.words || [];
-              if (words.length > 0) {
-                start = this.snapToSpeechBoundary(words, start, 'start');
-                end = this.snapToSpeechBoundary(words, end, 'end');
-                if (end <= start + 8) end = Math.min(maxDur, start + 45);
-              }
+          const rawContent = completion?.choices?.[0]?.message?.content;
+          if (rawContent) {
+            const fence = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/i);
+            const clean = (fence?.[1] || rawContent).trim();
+            const firstB = clean.indexOf('{');
+            const lastB = clean.lastIndexOf('}');
+            const sliced = firstB !== -1 && lastB > firstB ? clean.slice(firstB, lastB + 1) : clean;
+            const parsed = JSON.parse(sliced);
+            if (parsed && Array.isArray(parsed.chapters) && parsed.chapters.length > 0) {
+              // Validate, sanitize, and snap timestamps to natural speech pauses / sentence boundaries
+              const sanitizedChapters = parsed.chapters.map((ch: any) => {
+                const srcIdx = Math.max(0, Math.min(sources.length - 1, Number(ch.source_index) || 0));
+                const src = sources[srcIdx];
+                const maxDur = src?.duration || 300;
+                let start = Math.max(0, Number(ch.start_time) || 10);
+                let end = Number(ch.end_time) || start + 60;
+                if (end <= start) end = start + 50;
+                if (end > maxDur) {
+                  end = Math.max(15, maxDur - 2);
+                  start = Math.max(0, end - 60);
+                }
+                const words = src?.transcript?.words || [];
+                if (words.length > 0) {
+                  start = this.snapToSpeechBoundary(words, start, 'start');
+                  end = this.snapToSpeechBoundary(words, end, 'end');
+                  if (end <= start + 8) end = Math.min(maxDur, start + 45);
+                }
+                return {
+                  title: String(ch.title || `Chapter ${srcIdx + 1}`),
+                  source_index: srcIdx,
+                  start_time: Number(start.toFixed(1)),
+                  end_time: Number(end.toFixed(1)),
+                  hook_text: String(ch.hook_text || 'INSANE REVELATION'),
+                  summary: String(ch.summary || ''),
+                  commentary: String(ch.commentary || ch.summary || ''),
+                  bridge_narration: String(ch.bridge_narration || '')
+                };
+              });
+
               return {
-                title: String(ch.title || `Chapter ${srcIdx + 1}`),
-                source_index: srcIdx,
-                start_time: Number(start.toFixed(1)),
-                end_time: Number(end.toFixed(1)),
-                hook_text: String(ch.hook_text || 'INSANE REVELATION'),
-                summary: String(ch.summary || ''),
-                bridge_narration: String(ch.bridge_narration || '')
+                title: parsed.title || topic,
+                script_outline: parsed.script_outline || '',
+                intro_narration: typeof parsed.intro_narration === 'string' ? parsed.intro_narration : undefined,
+                outro_narration: typeof parsed.outro_narration === 'string' ? parsed.outro_narration : undefined,
+                chapters: sanitizedChapters
               };
-            });
-
-            return {
-              title: parsed.title || topic,
-              script_outline: parsed.script_outline || '',
-              intro_narration: typeof parsed.intro_narration === 'string' ? parsed.intro_narration : undefined,
-              outro_narration: typeof parsed.outro_narration === 'string' ? parsed.outro_narration : undefined,
-              chapters: sanitizedChapters
-            };
+            }
           }
+          break;
+        } catch (err: any) {
+          const msg = err?.message || String(err);
+          console.warn(`Groq model ${model} failed for story synthesis:`, msg);
+          lastError = err;
+          if (/429|rate.?limit/i.test(msg) && retries < 2) {
+            retries++;
+            const m = msg.match(/try again in ([\d.]+)s/i);
+            const waitMs = m ? Math.min(15000, Math.ceil(parseFloat(m[1]) * 1000) + 500) : 5000;
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
+          break;
         }
-      } catch (err: any) {
-        console.warn(`Groq model ${model} failed for story synthesis:`, err.message);
-        lastError = err;
       }
     }
 
@@ -806,21 +831,50 @@ Analyze all ${sources.length} videos and synthesize a complete 7-10 chapter cohe
         continue;
       }
 
-      await LongformFFmpegService.renderChapterSegment({
-        sourceVideoPath: src.videoPath,
-        startTime: ch.start_time,
-        endTime: ch.end_time,
-        chapterTitle: ch.title,
-        hookText: ch.hook_text,
-        assPath,
-        outputPath: segmentOutPath,
-        isFirst: i === 0,
-        isLast: i === chapters.length - 1,
-        onProgress: (p) => {
-          const scaled = Math.round(55 + (i / chapters.length) * 33 + (p * 0.33) / chapters.length);
-          this.notifyProgress(projectId, 'rendering', scaled, `[${i + 1}/${chapters.length}] Rendering: ${p}%`);
+      const commentaryText = (ch.commentary || ch.summary || '').trim();
+      let renderedTransformative = false;
+      if (narratorEnabled && commentaryText.length >= 15) {
+        const commMp3 = path.join(segmentsDir, `comm_${i}.mp3`);
+        const tts = await NarratorService.synthesizeSpeech(commentaryText, commMp3, narratorVoice).catch(() => null);
+        if (tts) {
+          await LongformFFmpegService.renderTransformativeChapter({
+            sourceVideoPath: src.videoPath,
+            startTime: ch.start_time,
+            endTime: ch.end_time,
+            narratorAudioPath: tts.audioPath,
+            duration: tts.duration,
+            chapterTitle: ch.title,
+            hookText: ch.hook_text,
+            commentary: commentaryText,
+            chapterIndex: i + 1,
+            totalChapters: chapters.length,
+            outputPath: segmentOutPath,
+            onProgress: (p) => {
+              const scaled = Math.round(55 + (i / chapters.length) * 33 + (p * 0.33) / chapters.length);
+              this.notifyProgress(projectId, 'rendering', scaled, `[${i + 1}/${chapters.length}] Transformative Edit: ${p}%`);
+            }
+          });
+          renderedTransformative = true;
         }
-      });
+      }
+
+      if (!renderedTransformative) {
+        await LongformFFmpegService.renderChapterSegment({
+          sourceVideoPath: src.videoPath,
+          startTime: ch.start_time,
+          endTime: ch.end_time,
+          chapterTitle: ch.title,
+          hookText: ch.hook_text,
+          assPath,
+          outputPath: segmentOutPath,
+          isFirst: i === 0,
+          isLast: i === chapters.length - 1,
+          onProgress: (p) => {
+            const scaled = Math.round(55 + (i / chapters.length) * 33 + (p * 0.33) / chapters.length);
+            this.notifyProgress(projectId, 'rendering', scaled, `[${i + 1}/${chapters.length}] Rendering: ${p}%`);
+          }
+        });
+      }
 
       if (ObjectStorageService.isEnabled()) {
         ObjectStorageService.uploadFile(segmentOutPath, s3SegKey, 'video/mp4').catch(() => {});

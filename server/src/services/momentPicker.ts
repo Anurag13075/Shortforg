@@ -42,7 +42,7 @@ export async function pickViralMoments(
     throw new Error('GROQ_API_KEY is not configured in .env');
   }
 
-  const groq = new Groq({ apiKey });
+  const groq = new Groq({ apiKey, timeout: 40000, maxRetries: 1 });
 
   // Build ~3-minute sliding windows across the entire transcript (no arbitrary 22-chunk drop)
   const windowSec = 180;
@@ -133,9 +133,9 @@ Analyze this timestamped transcript and select ${targetCount} top viral standalo
 ${timestampedChunks.join('\n\n')}`;
 
   const candidateModels = [
-    'qwen/qwen3.8-27b',
     'openai/gpt-oss-120b',
-    'openai/gpt-oss-20b'
+    'openai/gpt-oss-20b',
+    'qwen/qwen3.8-27b'
   ];
 
   let completion: any;
@@ -143,47 +143,68 @@ ${timestampedChunks.join('\n\n')}`;
   let lastError: any;
 
   for (const model of candidateModels) {
-    try {
-      completion = await groq.chat.completions.create({
-        model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt }
-        ],
-        response_format: { type: 'json_object' },
-        max_tokens: 4096,
-        temperature: 0.2
-      });
-      if (completion?.choices?.[0]?.message?.content) {
-        try {
-          parsed = JSON.parse(completion.choices[0].message.content);
-          if (parsed && (parsed.moments || parsed.clips || parsed.viral_moments)) {
-            break;
-          }
-        } catch {}
-      }
-    } catch (err: any) {
-      console.warn(`Groq model ${model} failed, checking error recovery:`, err.message);
-      lastError = err;
-
-      // Extract failed_generation from Groq validation errors to salvage moments
-      const failedGen = err?.error?.failed_generation || (typeof err?.message === 'string' && err.message.includes('failed_generation') ? err.message : null);
-      if (failedGen) {
-        try {
-          const match = failedGen.match(/\{[\s\S]*\}/);
-          if (match) {
-            let repaired = match[0]
-              .replace(/#([a-zA-Z0-9_]+)/g, '"#$1"')
-              .replace(/,\s*([}\]])/g, '$1');
-            const recovered = JSON.parse(repaired);
-            if (recovered?.moments?.length > 0) {
-              parsed = recovered;
+    const isGptOss = model.includes('gpt-oss');
+    const maxTokens = model.includes('qwen') ? 900 : 3000;
+    let retries = 0;
+    while (true) {
+      try {
+        completion = await groq.chat.completions.create({
+          model,
+          messages: [
+            { role: 'system', content: `${systemPrompt}\nRespond with ONLY valid JSON.` },
+            { role: 'user', content: userPrompt }
+          ],
+          ...(!isGptOss ? { response_format: { type: 'json_object' } } : {}),
+          ...(isGptOss ? { reasoning_effort: 'low' as any } : {}),
+          max_tokens: maxTokens,
+          temperature: 0.2
+        });
+        const rawContent = completion?.choices?.[0]?.message?.content;
+        if (rawContent) {
+          const fenceMatch = rawContent.match(/```(?:json)?\s*([\s\S]*?)```/i);
+          const cleanJson = (fenceMatch?.[1] || rawContent).trim();
+          const firstB = cleanJson.indexOf('{');
+          const lastB = cleanJson.lastIndexOf('}');
+          const sliced = firstB !== -1 && lastB > firstB ? cleanJson.slice(firstB, lastB + 1) : cleanJson;
+          try {
+            parsed = JSON.parse(sliced);
+            if (parsed && (parsed.moments || parsed.clips || parsed.viral_moments)) {
               break;
             }
-          }
-        } catch {}
+          } catch {}
+        }
+        break;
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        console.warn(`Groq model ${model} failed, checking error recovery:`, msg);
+        lastError = err;
+        if (/429|rate.?limit/i.test(msg) && retries < 2) {
+          retries++;
+          const m = msg.match(/try again in ([\d.]+)s/i);
+          const waitMs = m ? Math.min(15000, Math.ceil(parseFloat(m[1]) * 1000) + 500) : 5000;
+          await new Promise((r) => setTimeout(r, waitMs));
+          continue;
+        }
+        const failedGen = err?.error?.failed_generation || (typeof msg === 'string' && msg.includes('failed_generation') ? msg : null);
+        if (failedGen) {
+          try {
+            const match = failedGen.match(/\{[\s\S]*\}/);
+            if (match) {
+              let repaired = match[0]
+                .replace(/#([a-zA-Z0-9_]+)/g, '"#$1"')
+                .replace(/,\s*([}\]])/g, '$1');
+              const recovered = JSON.parse(repaired);
+              if (recovered?.moments?.length > 0) {
+                parsed = recovered;
+                break;
+              }
+            }
+          } catch {}
+        }
+        break;
       }
     }
+    if (parsed && (parsed.moments || parsed.clips || parsed.viral_moments)) break;
   }
 
   const momentsRaw: any[] = parsed?.moments || parsed?.clips || parsed?.viral_moments || [];
@@ -337,7 +358,7 @@ export async function regenerateClipMetadata(
     throw new Error('GROQ_API_KEY is not configured in .env');
   }
 
-  const groq = new Groq({ apiKey });
+  const groq = new Groq({ apiKey, timeout: 40000, maxRetries: 1 });
 
   const prompt = `You are a YouTube Shorts title & description specialist.
 Analyze this exact dialogue spoken in a 30-50 second clip and generate a viral, hyper-specific title and description matching EXACTLY what is said:
@@ -366,32 +387,43 @@ RETURN STRICT JSON:
 }`;
 
   const candidateModels = [
-    'qwen/qwen3.8-27b',
     'openai/gpt-oss-120b',
-    'openai/gpt-oss-20b'
+    'openai/gpt-oss-20b',
+    'qwen/qwen3.8-27b'
   ];
 
-  let completion: any;
+  let parsedMeta: any = null;
   let lastError: any;
   for (const model of candidateModels) {
+    const isGptOss = model.includes('gpt-oss');
     try {
-      completion = await groq.chat.completions.create({
+      const completion = await groq.chat.completions.create({
         model,
-        messages: [{ role: 'user', content: prompt }],
-        response_format: { type: 'json_object' },
+        messages: [{ role: 'user', content: `${prompt}\nRespond with ONLY valid JSON.` }],
+        ...(!isGptOss ? { response_format: { type: 'json_object' } } : {}),
+        ...(isGptOss ? { reasoning_effort: 'low' as any } : {}),
+        max_tokens: model.includes('qwen') ? 700 : 1800,
         temperature: 0.2
       });
-      if (completion?.choices?.[0]?.message?.content) break;
+      const raw = completion?.choices?.[0]?.message?.content;
+      if (raw) {
+        const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+        const clean = (fence?.[1] || raw).trim();
+        const f = clean.indexOf('{');
+        const l = clean.lastIndexOf('}');
+        parsedMeta = JSON.parse(f !== -1 && l > f ? clean.slice(f, l + 1) : clean);
+        break;
+      }
     } catch (e: any) {
       lastError = e;
     }
   }
 
-  if (!completion?.choices?.[0]?.message?.content) {
+  if (!parsedMeta) {
     throw new Error(`Failed to generate clip metadata: ${lastError?.message || 'No response'}`);
   }
 
-  const parsed = JSON.parse(completion.choices[0]?.message?.content || '{}');
+  const parsed = parsedMeta;
   const title = (parsed.title || 'Untitled Short').replace(/["'\\]/g, '').trim().substring(0, 70);
   const titleOptions: string[] = Array.isArray(parsed.title_options) && parsed.title_options.length > 0
     ? parsed.title_options.map((t: string) => String(t).replace(/["'\\]/g, '').trim().substring(0, 70))
