@@ -118,45 +118,62 @@ export class ScriptStudioPipeline {
     if (!fs.existsSync(workDir)) fs.mkdirSync(workDir, { recursive: true });
 
     await db.run("UPDATE script_projects SET status = 'rendering', updated_at = ? WHERE id = ?", new Date().toISOString(), scriptProjectId);
-    await JobService.updateJob(jobId, { stage: 'voiceover', status: 'running', progress: 10, stage_message: 'Synthesizing & aligning voiceover...' });
-    await JobService.appendLog(jobId, 'info', '🎙️ Synthesizing voiceover & running Whisper word alignment...');
+    const voiceMasterPath = path.join(workDir, 'voice_master.mp3');
+    const existingWords = (() => { try { return JSON.parse(proj.word_timestamps_json || '[]'); } catch { return []; } })();
+    let alignedBeats: ScriptBeat[] = beats;
+    let voiceDuration = 10;
 
-    const voiceProvider = (proj.voice_provider || 'edge_tts') as 'elevenlabs' | 'edge_tts' | 'user_upload';
-    if (voiceProvider === 'edge_tts' && !allowDraftVoice) {
-      throw new Error('Final export with DRAFT VOICE (edge-tts) is blocked unless explicitly overridden or ElevenLabs/own voice is used.');
+    if (fs.existsSync(voiceMasterPath) && fs.statSync(voiceMasterPath).size > 5000 && existingWords.length > 0 && beats.every((b) => typeof b.endSec === 'number' && b.endSec > 0)) {
+      await JobService.updateJob(jobId, { stage: 'voiceover', status: 'running', progress: 24, stage_message: 'Resuming from saved voiceover checkpoint...' });
+      await JobService.appendLog(jobId, 'info', '⏭️ Reusing existing voiceover & word alignment checkpoint.');
+      voiceDuration = Math.max(...beats.map((b) => b.endSec || 0), 10);
+    } else {
+      await JobService.updateJob(jobId, { stage: 'voiceover', status: 'running', progress: 10, stage_message: 'Synthesizing & aligning voiceover...' });
+      await JobService.appendLog(jobId, 'info', '🎙️ Synthesizing voiceover & running Whisper word alignment...');
+
+      const voiceProvider = (proj.voice_provider || 'edge_tts') as 'elevenlabs' | 'edge_tts' | 'user_upload';
+      if (voiceProvider === 'edge_tts' && !allowDraftVoice) {
+        throw new Error('Final export with DRAFT VOICE (edge-tts) is blocked unless explicitly overridden or ElevenLabs/own voice is used.');
+      }
+
+      const voiceRes = await AudioLibraryService.generateVoiceoverAndAlign({
+        projectId: scriptProjectId,
+        beats,
+        voiceProvider,
+        voiceId: proj.voice_id || 'en-US-AndrewMultilingualNeural',
+        uploadedVoicePath: proj.voice_audio_path || undefined,
+        onProgress: async (msg, pct) => {
+          await JobService.updateJob(jobId, { stage: 'voiceover', status: 'running', progress: pct, stage_message: msg });
+          await JobService.appendLog(jobId, 'info', `🎙️ ${msg}`);
+        }
+      });
+
+      alignedBeats = voiceRes.alignedBeats;
+      voiceDuration = voiceRes.duration;
+      await db.run(
+        'UPDATE script_projects SET beats_json = ?, word_timestamps_json = ?, updated_at = ? WHERE id = ?',
+        JSON.stringify(alignedBeats),
+        JSON.stringify(voiceRes.words),
+        new Date().toISOString(),
+        scriptProjectId
+      );
     }
 
-    const voiceRes = await AudioLibraryService.generateVoiceoverAndAlign({
-      projectId: scriptProjectId,
-      beats,
-      voiceProvider,
-      voiceId: proj.voice_id || 'en-US-AndrewMultilingualNeural',
-      uploadedVoicePath: proj.voice_audio_path || undefined,
-      onProgress: async (msg, pct) => {
-        await JobService.updateJob(jobId, { stage: 'voiceover', status: 'running', progress: pct, stage_message: msg });
-        await JobService.appendLog(jobId, 'info', `🎙️ ${msg}`);
-      }
-    });
-
-    const alignedBeats = voiceRes.alignedBeats;
-    await db.run(
-      'UPDATE script_projects SET beats_json = ?, word_timestamps_json = ?, updated_at = ? WHERE id = ?',
-      JSON.stringify(alignedBeats),
-      JSON.stringify(voiceRes.words),
-      new Date().toISOString(),
-      scriptProjectId
-    );
-
     // Master audio (-14 LUFS two-pass with YouTube Audio Library sidechain ducking)
-    await JobService.updateJob(jobId, { stage: 'audio_mastering', progress: 25, stage_message: 'Mastering audio (-14 LUFS two-pass + sidechain ducking)...' });
     const musicPick = AudioLibraryService.pickMusicTrack();
     const masteredAudioPath = path.join(workDir, 'master_audio.m4a');
-    await AudioLibraryService.masterDocumentaryAudio({
-      voicePath: voiceRes.audioPath,
-      musicPath: musicPick?.path || null,
-      outputWavOrM4a: masteredAudioPath,
-      durationSec: voiceRes.duration
-    });
+    if (fs.existsSync(masteredAudioPath) && fs.statSync(masteredAudioPath).size > 5000) {
+      await JobService.updateJob(jobId, { stage: 'audio_mastering', progress: 35, stage_message: 'Reusing -14 LUFS mastered audio checkpoint...' });
+      await JobService.appendLog(jobId, 'info', '⏭️ Reusing existing -14 LUFS master audio.');
+    } else {
+      await JobService.updateJob(jobId, { stage: 'audio_mastering', progress: 25, stage_message: 'Mastering audio (-14 LUFS two-pass + sidechain ducking)...' });
+      await AudioLibraryService.masterDocumentaryAudio({
+        voicePath: voiceMasterPath,
+        musicPath: musicPick?.path || null,
+        outputWavOrM4a: masteredAudioPath,
+        durationSec: voiceDuration
+      });
+    }
 
     // Fetch GTA 6 images, AI custom scenes & Pexels stock B-roll (never repeat within 45s)
     await JobService.updateJob(jobId, { stage: 'assets', progress: 38, stage_message: 'Gathering GTA 6 visuals, AI scene art & Pexels B-roll...' });
@@ -319,55 +336,61 @@ export class ScriptStudioPipeline {
     };
 
     const rawVideoPath = path.join(workDir, 'remotion_raw.mp4');
+    const finalMasterPath = path.join(workDir, 'script_master.mp4');
     const renderedThumbs: any[] = [];
+    const hasExistingMaster = fs.existsSync(finalMasterPath) && fs.statSync(finalMasterPath).size > 200000;
 
     try {
-      const composition = await selectComposition({
-        serveUrl: bundleLocation,
-        id: 'DocumentaryMaster',
-        inputProps
-      });
+      if (hasExistingMaster) {
+        await JobService.updateJob(jobId, { stage: 'final_encode', progress: 84, stage_message: 'Reusing rendered 1080p H.264 master checkpoint...' });
+        await JobService.appendLog(jobId, 'info', '⏭️ Reusing existing 1080p script_master.mp4 checkpoint.');
+      } else {
+        const composition = await selectComposition({
+          serveUrl: bundleLocation,
+          id: 'DocumentaryMaster',
+          inputProps
+        });
 
-      const envConc = (process.env.REMOTION_CONCURRENCY || 'auto').trim();
-      const concurrency = envConc === 'auto' ? Math.max(1, Math.min(4, os.cpus().length)) : Math.max(1, parseInt(envConc, 10) || 2);
-      let lastReportedPct = 50;
+        const envConc = (process.env.REMOTION_CONCURRENCY || 'auto').trim();
+        const concurrency = envConc === 'auto' ? Math.max(1, Math.min(4, os.cpus().length)) : Math.max(1, parseInt(envConc, 10) || 2);
+        let lastReportedPct = 50;
 
-      await renderMedia({
-        composition,
-        serveUrl: bundleLocation,
-        codec: 'h264',
-        outputLocation: rawVideoPath,
-        inputProps,
-        concurrency,
-        licenseKey: 'free-license',
-        onProgress: ({ progress }: { progress: number }) => {
-          const mapped = 50 + Math.round(progress * 26);
-          if (mapped >= lastReportedPct + 4) {
-            lastReportedPct = mapped;
-            JobService.updateJob(jobId, { stage: 'remotion_render', progress: mapped, stage_message: `Rendering 1080p video (${Math.round(progress * 100)}%)...` }).catch(() => {});
+        await renderMedia({
+          composition,
+          serveUrl: bundleLocation,
+          codec: 'h264',
+          outputLocation: rawVideoPath,
+          inputProps,
+          concurrency,
+          licenseKey: 'free-license',
+          onProgress: ({ progress }: { progress: number }) => {
+            const mapped = 50 + Math.round(progress * 26);
+            if (mapped >= lastReportedPct + 4) {
+              lastReportedPct = mapped;
+              JobService.updateJob(jobId, { stage: 'remotion_render', progress: mapped, stage_message: `Rendering 1080p video (${Math.round(progress * 100)}%)...` }).catch(() => {});
+            }
           }
-        }
-      } as any);
+        } as any);
 
-      // Final High-Profile Encode (H.264 High, preset slow, CRF 17, yuv420p, faststart, AAC 320k)
-      await JobService.updateJob(jobId, { stage: 'final_encode', progress: 78, stage_message: 'Final High-Profile H.264 encode (CRF 17)...' });
-      const finalMasterPath = path.join(workDir, 'script_master.mp4');
-      await this.runFfmpeg([
-        '-y',
-        '-i', rawVideoPath,
-        '-i', masteredAudioPath,
-        '-map', '0:v:0',
-        '-map', '1:a:0',
-        '-c:v', 'libx264',
-        '-profile:v', 'high',
-        '-preset', 'slow',
-        '-crf', '17',
-        '-pix_fmt', 'yuv420p',
-        '-c:a', 'copy',
-        '-movflags', '+faststart',
-        '-shortest',
-        finalMasterPath
-      ]);
+        // Final High-Profile Encode (H.264 High, preset slow, CRF 17, yuv420p, faststart, AAC 320k)
+        await JobService.updateJob(jobId, { stage: 'final_encode', progress: 78, stage_message: 'Final High-Profile H.264 encode (CRF 17)...' });
+        await this.runFfmpeg([
+          '-y',
+          '-i', rawVideoPath,
+          '-i', masteredAudioPath,
+          '-map', '0:v:0',
+          '-map', '1:a:0',
+          '-c:v', 'libx264',
+          '-profile:v', 'high',
+          '-preset', 'slow',
+          '-crf', '17',
+          '-pix_fmt', 'yuv420p',
+          '-c:a', 'copy',
+          '-movflags', '+faststart',
+          '-shortest',
+          finalMasterPath
+        ]);
+      }
 
       // Render 3 Remotion Thumbnail Variants (1280x720)
       await JobService.updateJob(jobId, { stage: 'thumbnails', progress: 86, stage_message: 'Rendering 3 Remotion thumbnail concepts (1280x720)...' });
@@ -377,27 +400,29 @@ export class ScriptStudioPipeline {
       for (let tIdx = 0; tIdx < Math.min(3, thumbConcepts.length); tIdx++) {
         const tc = thumbConcepts[tIdx];
         const thumbOut = path.join(workDir, `thumb_${tIdx}.png`);
-        const thumbComp = await selectComposition({
-          serveUrl: bundleLocation,
-          id: 'ThumbnailStill',
-          inputProps: {
-            headline: tc.headline || 'GTA 6',
-            sublabel: tc.sublabel || '',
-            accent: tc.accent || theme.accent,
-            bg: theme.bg
-          }
-        });
-        await renderStill({
-          composition: thumbComp,
-          serveUrl: bundleLocation,
-          output: thumbOut,
-          inputProps: {
-            headline: tc.headline || 'GTA 6',
-            sublabel: tc.sublabel || '',
-            accent: tc.accent || theme.accent,
-            bg: theme.bg
-          }
-        });
+        if (!fs.existsSync(thumbOut) || fs.statSync(thumbOut).size < 5000) {
+          const thumbComp = await selectComposition({
+            serveUrl: bundleLocation,
+            id: 'ThumbnailStill',
+            inputProps: {
+              headline: tc.headline || 'GTA 6',
+              sublabel: tc.sublabel || '',
+              accent: tc.accent || theme.accent,
+              bg: theme.bg
+            }
+          });
+          await renderStill({
+            composition: thumbComp,
+            serveUrl: bundleLocation,
+            output: thumbOut,
+            inputProps: {
+              headline: tc.headline || 'GTA 6',
+              sublabel: tc.sublabel || '',
+              accent: tc.accent || theme.accent,
+              bg: theme.bg
+            }
+          });
+        }
         let storedThumb = path.relative(CONFIG.STORAGE_DIR, thumbOut).replace(/\\/g, '/');
         if (ObjectStorageService.isEnabled()) {
           storedThumb = await ObjectStorageService.uploadFile(thumbOut, `script_projects/${scriptProjectId}/thumb_${tIdx}.png`, 'image/png').catch(() => storedThumb);
@@ -407,8 +432,6 @@ export class ScriptStudioPipeline {
     } finally {
       try { mediaServer.close(); } catch {}
     }
-
-    const finalMasterPath = path.join(workDir, 'script_master.mp4');
 
     // QC Gate
     await JobService.updateJob(jobId, { stage: 'qc_gate', progress: 92, stage_message: 'Running Vision & Audio QC gate...' });
