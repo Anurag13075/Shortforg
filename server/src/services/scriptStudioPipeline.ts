@@ -352,7 +352,10 @@ export class ScriptStudioPipeline {
         });
 
         const envConc = (process.env.REMOTION_CONCURRENCY || 'auto').trim();
-        const concurrency = envConc === 'auto' ? Math.max(1, Math.min(4, os.cpus().length)) : Math.max(1, parseInt(envConc, 10) || 2);
+        const maxCores = Math.max(1, os.cpus().length || 1);
+        const concurrency = envConc === 'auto'
+          ? Math.min(4, maxCores)
+          : Math.max(1, Math.min(maxCores, parseInt(envConc, 10) || 1));
         let lastReportedPct = 50;
 
         await renderMedia({
