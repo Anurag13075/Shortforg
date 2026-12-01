@@ -105,13 +105,27 @@ export class JobService {
     if (workerRunning) return;
     workerRunning = true;
     try {
+      const registeredTypes = Array.from(handlers.keys());
+      if (registeredTypes.length === 0) return;
+
+      const placeholders = registeredTypes.map(() => '?').join(', ');
       const next = await db.get<JobRecord>(
-        "SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+        `SELECT * FROM jobs WHERE status = 'queued' AND type IN (${placeholders}) ORDER BY created_at DESC LIMIT 1`,
+        ...registeredTypes
       );
       if (!next) return;
 
       const handler = handlers.get(next.type);
-      if (!handler) return;
+      if (!handler) {
+        await db.run(
+          "UPDATE jobs SET status = 'failed', error = ?, stage_message = ?, updated_at = ? WHERE id = ?",
+          `No handler registered for job type: ${next.type}`,
+          `Unsupported job type: ${next.type}`,
+          new Date().toISOString(),
+          next.id
+        );
+        return;
+      }
 
       await db.run(
         "UPDATE jobs SET status = 'running', attempts = attempts + 1, error = NULL, updated_at = ? WHERE id = ?",
