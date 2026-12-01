@@ -254,9 +254,9 @@ export class ScriptStudioPipeline {
     const { bundle } = await import('@remotion/bundler');
     const { renderMedia, renderStill, selectComposition } = await import('@remotion/renderer');
 
-    const srcEntry = path.resolve(__dirname, '../../src/remotion/index.ts');
     const distEntry = path.resolve(__dirname, '../remotion/index.js');
-    const entryPoint = fs.existsSync(srcEntry) ? srcEntry : distEntry;
+    const srcEntry = path.resolve(__dirname, '../../src/remotion/index.ts');
+    const entryPoint = fs.existsSync(distEntry) ? distEntry : srcEntry;
     const bundleLocation = await bundle({ entryPoint });
 
     // Start local HTTP static server for STORAGE_DIR so Remotion Chromium never blocks file:// URLs
