@@ -487,8 +487,8 @@ OUTPUT FORMAT: Return STRICT JSON ONLY:
 {
   "title": "Your Compelling Unified YouTube Title",
   "script_outline": "A cohesive narrative roadmap explaining how all chapters flow from start to end...",
-  "intro_narration": "Most players think GTA 6 is just about chaos—but Rockstar hid a silent system that tracks every single move you make...",
-  "outro_narration": "Every detail points to one conclusion: in Vice City, nothing you do goes unnoticed.",
+  "intro_narration": "Most people think discipline is about willpower—but your brain is quietly running a different reward loop...",
+  "outro_narration": "Once you spot the hidden loop, the hardest habits become the easiest ones to keep.",
   "chapters": [
     {
       "title": "Chapter 1: ...",

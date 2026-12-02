@@ -5,7 +5,6 @@ import { CONFIG } from '../config.js';
 import { db, ScriptProjectRecord } from '../db/index.js';
 import { ScriptStudioService } from '../services/scriptStudio.js';
 import { AudioLibraryService } from '../services/audioLibrary.js';
-import { FootageVaultService } from '../services/footageVault.js';
 import { JobService } from '../services/jobs.js';
 import { ObjectStorageService } from '../services/objectStorage.js';
 
@@ -24,44 +23,6 @@ scriptStudioRouter.get('/lessons', async (_req: Request, res: Response) => {
   try {
     const rows = await db.all('SELECT * FROM learn_lessons ORDER BY created_at DESC LIMIT 50');
     res.json({ success: true, data: rows });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-scriptStudioRouter.get('/vault', async (_req: Request, res: Response) => {
-  try {
-    const clips = await FootageVaultService.listClips();
-    res.json({ success: true, data: clips });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-scriptStudioRouter.post('/vault/seed-gta6', async (_req: Request, res: Response) => {
-  try {
-    const clips = await FootageVaultService.seedOfficialGta6Trailers();
-    res.json({ success: true, data: clips });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-scriptStudioRouter.post('/vault/from-url', async (req: Request, res: Response) => {
-  try {
-    const { url, tags } = req.body || {};
-    if (!url) return res.status(400).json({ success: false, error: 'YouTube URL is required' });
-    const clips = await FootageVaultService.ingestFromUrl(String(url), String(tags || 'gta6 gameplay'));
-    res.json({ success: true, data: clips });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-scriptStudioRouter.delete('/vault/:clipId', async (req: Request, res: Response) => {
-  try {
-    await FootageVaultService.deleteClip(String(req.params.clipId));
-    res.json({ success: true });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

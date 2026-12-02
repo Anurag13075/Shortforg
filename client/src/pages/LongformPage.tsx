@@ -34,19 +34,19 @@ interface LongformPageProps {
   onToast: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-// Quick GTA 6 Topic & Duration Presets (user pastes their own real YouTube URLs)
-const GTA6_PRESETS = [
+// Quick Psychology / Explainer Topic & Duration Presets
+const TOPIC_PRESETS = [
   {
-    title: 'GTA 6: The Secret Map & Real-World Scale Details',
+    title: 'Why Your Brain Sabotages You at 2 AM',
+    duration: 480
+  },
+  {
+    title: 'The Quiet Psychology of Discipline (How to Crave Hard Work)',
     duration: 600
   },
   {
-    title: 'GTA 6: Insane Graphics Physics & AI Secrets Revealed',
-    duration: 600
-  },
-  {
-    title: 'GTA 6: 15 Things You NEED TO DO on Day 1 (Full Guide)',
-    duration: 720
+    title: 'Why Trying to Impress People Always Backfires',
+    duration: 480
   }
 ];
 
@@ -250,7 +250,7 @@ export const LongformPage: React.FC<LongformPageProps> = ({ channels, onToast })
     setSourceUrls(updated);
   };
 
-  const handleApplyPreset = (preset: typeof GTA6_PRESETS[0]) => {
+  const handleApplyPreset = (preset: typeof TOPIC_PRESETS[0]) => {
     setTopic(preset.title);
     setTargetDuration(preset.duration);
     onToast(`Loaded preset: "${preset.title}" — now paste your YouTube URLs below`, 'success');
@@ -499,13 +499,13 @@ export const LongformPage: React.FC<LongformPageProps> = ({ channels, onToast })
 
     return `${activeProject.title || activeProject.topic}
 
-In this comprehensive deep-dive documentary, we explore the most insane details, leaked gameplay mechanics, and map scale secrets of GTA 6. 
+In this deep-dive commentary, we break down the key ideas, turning points, and takeaways behind ${activeProject.topic}.
 
 TIMESTAMPS:
 ${timestampLines.join('\n')}
 
-Subscribe to VICECLIPS for the fastest, most detailed GTA 6 analysis and news on YouTube!
-#GTA6 #GrandTheftAuto6 #RockstarGames #GamingNews`;
+Subscribe for more animated psychology & deep-dive breakdowns!
+#Psychology #SelfImprovement #DeepDive`;
   };
 
   // Sync default description into editor when project loads and has no custom description yet
@@ -1405,13 +1405,13 @@ Subscribe to VICECLIPS for the fastest, most detailed GTA 6 analysis and news on
                 </p>
               </div>
 
-              {/* GTA 6 Presets */}
+              {/* Topic Presets */}
               <div className="space-y-2">
                 <label className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">
-                  Quick GTA 6 Viral Topic Presets
+                  Quick Topic Presets
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  {GTA6_PRESETS.map((p, idx) => (
+                  {TOPIC_PRESETS.map((p, idx) => (
                     <button
                       key={idx}
                       type="button"
@@ -1592,7 +1592,7 @@ Subscribe to VICECLIPS for the fastest, most detailed GTA 6 analysis and news on
                 <Film className="w-10 h-10 text-zinc-600 mx-auto" />
                 <h4 className="text-sm font-semibold text-zinc-300">No Long-Form Videos Synthesized Yet</h4>
                 <p className="text-xs text-zinc-500 max-w-sm mx-auto">
-                  Pick one of the GTA 6 presets above or paste your source links to create your first cohesive long-form video essay.
+                  Pick one of the presets above or paste your source links to create your first cohesive long-form video essay.
                 </p>
               </div>
             ) : (

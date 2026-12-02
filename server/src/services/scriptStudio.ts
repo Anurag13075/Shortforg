@@ -8,6 +8,7 @@ import { db, ScriptProjectRecord } from '../db/index.js';
 import { ensureYtDlpBinary, getYtDlpEnv } from './downloader.js';
 import { transcribeAudio } from './transcriber.js';
 import { spawn } from 'child_process';
+import type { StickSceneSpec } from '../remotion/StickFigureScenes.js';
 
 export interface IdeaCandidate {
   id: string;
@@ -29,10 +30,11 @@ export interface ScriptBeat {
   chapterTitle: string;
   text: string;
   visual: {
-    type: 'stat_card' | 'timeline' | 'comparison' | 'location_card' | 'list_reveal' | 'quote_card' | 'chapter_title' | 'pexels_video' | 'ai_still' | 'gta_image' | 'user_asset' | 'game_clip';
+    type: 'stick_scene' | 'stat_card' | 'timeline' | 'comparison' | 'diagram' | 'prop_focus' | 'chapter_title';
     query?: string;
     prompt?: string;
     onScreenText?: string;
+    scene?: StickSceneSpec;
     assetPath?: string;
     startSec?: number;
     endSec?: number;
@@ -46,7 +48,7 @@ export interface ScriptBeat {
 }
 
 export interface StyleSeed {
-  theme: 'vice_neon' | 'noir_gold' | 'crimson_intel' | 'emerald_tactical';
+  theme: 'psych_warm' | 'ink_slate' | 'sage_earth' | 'midnight_study';
   layoutSet: string[];
   transitionSet: Array<'hard' | 'whip' | 'slide'>;
   hookType: 'paradox' | 'consequence' | 'number_shock' | 'myth_bust';
@@ -66,10 +68,10 @@ const BANNED_PHRASES = [
 ];
 
 export const THEME_PRESETS: Record<StyleSeed['theme'], { bg: string; accent: string; secondary: string; displayFont: string; bodyFont: string }> = {
-  vice_neon: { bg: '#090910', accent: '#00E5FF', secondary: '#FF2E93', displayFont: 'Anton', bodyFont: 'Inter' },
-  noir_gold: { bg: '#0B0B0D', accent: '#F59E0B', secondary: '#FDE68A', displayFont: 'Anton', bodyFont: 'Inter' },
-  crimson_intel: { bg: '#0D080A', accent: '#F43F5E', secondary: '#FDA4AF', displayFont: 'Anton', bodyFont: 'Inter' },
-  emerald_tactical: { bg: '#070E0B', accent: '#10B981', secondary: '#6EE7B7', displayFont: 'Anton', bodyFont: 'Inter' }
+  psych_warm: { bg: '#F4EDE0', accent: '#B86B52', secondary: '#5C768D', displayFont: 'Anton', bodyFont: 'Inter' },
+  ink_slate: { bg: '#EDE4D3', accent: '#5C768D', secondary: '#B86B52', displayFont: 'Anton', bodyFont: 'Inter' },
+  sage_earth: { bg: '#C6D2CD', accent: '#6E7B68', secondary: '#C99E52', displayFont: 'Anton', bodyFont: 'Inter' },
+  midnight_study: { bg: '#252822', accent: '#C99E52', secondary: '#93C5FD', displayFont: 'Anton', bodyFont: 'Inter' }
 };
 
 export function computeStructureSignature(seed: StyleSeed, beats: ScriptBeat[]): string {
@@ -283,18 +285,17 @@ export class ScriptStudioService {
     if (!cleanTopic) throw new Error('Topic is required');
 
     const autocomplete = await this.fetchYouTubeAutocomplete(cleanTopic);
-    const systemPrompt = `You are a YouTube Search-First Strategist for a brand-new 18-subscriber GTA 6 commentary channel.
-A tiny channel gets almost ZERO home-feed distribution, so every video MUST target specific questions real players search for.
-NEVER pitch generic news rewrites ("GTA 6 Trailer Breakdown").
-Generate 10 candidate video concepts phrased as specific searchable questions.
+    const systemPrompt = `You are a YouTube Search-First Strategist for an animated stick-figure Psychology & Human Behavior channel (like PsychToons / Casually Explained).
+A brand-new channel wins by answering specific psychological struggles, cognitive biases, and human-behavior curiosities that people search for—NEVER generic listicles ("10 Productivity Hacks").
+Generate 10 candidate video concepts phrased as relatable, counterintuitive questions.
 Return STRICT JSON ONLY:
 {
   "candidates": [
     {
       "id": "c1",
-      "question": "Specific searchable question under 65 chars?",
-      "stance": "Clear, opinionated commentary angle",
-      "whyTinyChannelWins": "Why big channels miss this or why search intent favors a specific deep dive"
+      "question": "Specific relatable question under 65 chars?",
+      "stance": "Clear, witty psychological insight or perspective",
+      "whyTinyChannelWins": "Why search intent or curiosity favors this specific deep dive"
     }
   ]
 }`;
@@ -314,11 +315,11 @@ Generate 10 distinct, high-intent candidates.`;
 
     if (candidates.length === 0) throw new Error('Failed to generate candidate video angles.');
 
-    const themes: StyleSeed['theme'][] = ['vice_neon', 'noir_gold', 'crimson_intel', 'emerald_tactical'];
+    const themes: StyleSeed['theme'][] = ['psych_warm', 'ink_slate', 'sage_earth', 'midnight_study'];
     const hooks: StyleSeed['hookType'][] = ['paradox', 'consequence', 'number_shock', 'myth_bust'];
     const styleSeed: StyleSeed = {
       theme: themes[Math.floor(Math.random() * themes.length)],
-      layoutSet: ['stat_card', 'timeline', 'comparison', 'location_card', 'list_reveal', 'quote_card'],
+      layoutSet: ['medium_scene', 'close_up_head', 'prop_focus', 'diagram_metaphor'],
       transitionSet: Math.random() > 0.5 ? ['hard', 'whip', 'hard'] : ['hard', 'slide', 'whip'],
       hookType: hooks[Math.floor(Math.random() * hooks.length)],
       chapterCountTarget: Math.random() > 0.5 ? 6 : 5
@@ -595,11 +596,11 @@ Rules:
     if (!project) throw new Error('Script project not found');
 
     const facts: FactItem[] = JSON.parse(project.facts_json || '[]');
-    const systemPrompt = `You are a sharp, opinionated gaming documentary creator.
-Given a video angle and verified facts, write 3 distinct first-person "My Take" commentary opinions.
+    const systemPrompt = `You are a sharp, witty psychology & human-behavior storyteller (like PsychToons).
+Given a video angle and research facts, write 3 distinct first-person "My Take" observations.
 Rules:
-- Each take must be 1 to 2 punchy spoken sentences in first person ("I think...", "What worries me is...", "Here's what most players miss...").
-- NEVER sound generic or robotic. Take a clear analytical stance backed by the facts.
+- Each take must be 1 to 2 punchy, relatable spoken sentences in first person ("Notice how...", "Here is the quiet trap most of us fall into...", "What actually surprised me...").
+- Sound human, conversational, and observant—NEVER robotic self-help clichés.
 - Return STRICT JSON: { "takes": ["take 1", "take 2", "take 3"] }`;
 
     const userPrompt = `Angle: ${project.selected_angle || project.topic}\nFacts:\n${facts.slice(0, 15).map((f) => `- ${f.claim}`).join('\n')}`;
@@ -620,20 +621,20 @@ Rules:
    * Auto-pick a fresh high-intent topic if the user leaves the topic blank.
    */
   static async autoPickTopic(): Promise<string> {
-    const autocomplete = await this.fetchYouTubeAutocomplete('GTA 6');
+    const autocomplete = await this.fetchYouTubeAutocomplete('psychology of');
     const recent = await db.all<{ topic: string }>('SELECT topic FROM script_projects ORDER BY created_at DESC LIMIT 10');
     const used = recent.map((r) => r.topic.toLowerCase());
     const fresh = autocomplete.find((q) => !used.some((u) => u.includes(q.toLowerCase()) || q.toLowerCase().includes(u)));
     if (fresh) return fresh;
 
     const raw = await this.callLLM(
-      'Return STRICT JSON: { "topic": "One specific, high-curiosity GTA 6 YouTube video topic under 60 chars" }',
+      'Return STRICT JSON: { "topic": "One counterintuitive psychology or human-behavior YouTube video topic under 60 chars" }',
       `Avoid these already-used topics: ${used.join(', ') || 'none'}.`,
       false,
       true
     );
     const parsed = JSON.parse(raw);
-    return String(parsed.topic || 'Why GTA 6 Vice City Changes Open World Design').trim();
+    return String(parsed.topic || 'Why Your Brain Sabotages You at 2 AM').trim();
   }
 
   /**
@@ -719,35 +720,65 @@ ${facts.map((f) => `[${f.id}] ${f.claim}`).join('\n')}`;
     if (chapters.length === 0) throw new Error('Generate the outline first.');
 
     const allBeats: ScriptBeat[] = [];
-    const allowedVisualTypes = ['gta_image', 'ai_still', 'pexels_video', 'stat_card', 'timeline', 'comparison', 'location_card', 'list_reveal', 'quote_card', 'chapter_title'];
+    const allowedVisualTypes: Array<ScriptBeat['visual']['type']> = ['stick_scene', 'prop_focus', 'diagram', 'comparison', 'stat_card', 'timeline', 'chapter_title'];
+    const validBackdrops = ['cream_paper', 'dark_bedroom', 'sage_horizon', 'warm_interior', 'aged_parchment'] as const;
+    const validFramings = ['medium_scene', 'close_up_head', 'prop_focus', 'diagram_metaphor'] as const;
+    const validPoses = ['idle', 'walking', 'thinking', 'slumped', 'pointing', 'panicking', 'lightbulb', 'phone_bed', 'climbing', 'talking_duo'] as const;
+    const validExpressions = ['neutral', 'stressed', 'shocked', 'sad', 'smirk', 'happy', 'determined'] as const;
+    const validProps = ['none', 'alarm_clock', 'smartphone', 'lightbulb', 'brain_scribble', 'signpost', 'tally_marks', 'three_blocks', 'balance_scale', 'arrow_callout', 'mountain_curve'] as const;
+    const validSfx = ['pop', 'whoosh', 'ding', 'boom', 'tick', 'none'] as const;
+
+    const sanitizeScene = (rawScene: any, onScreenText?: string, idx = 0): StickSceneSpec => ({
+      backdrop: validBackdrops.includes(rawScene?.backdrop) ? rawScene.backdrop : (idx % 4 === 1 ? 'dark_bedroom' : idx % 3 === 2 ? 'sage_horizon' : 'cream_paper'),
+      framing: validFramings.includes(rawScene?.framing) ? rawScene.framing : (idx % 4 === 3 ? 'close_up_head' : idx % 5 === 2 ? 'prop_focus' : 'medium_scene'),
+      pose: validPoses.includes(rawScene?.pose) ? rawScene.pose : validPoses[idx % validPoses.length],
+      expression: validExpressions.includes(rawScene?.expression) ? rawScene.expression : validExpressions[idx % validExpressions.length],
+      prop: validProps.includes(rawScene?.prop) ? rawScene.prop : 'none',
+      sfx: validSfx.includes(rawScene?.sfx) ? rawScene.sfx : (idx % 3 === 0 ? 'pop' : 'none'),
+      onScreenText
+    });
 
     // Generate each chapter individually (with live progress updates)
     for (let chIdx = 0; chIdx < chapters.length; chIdx++) {
       const ch = chapters[chIdx];
       if (onProgress) {
-        await onProgress(`Writing Chapter ${chIdx + 1}/${chapters.length}: ${ch.title}...`, chIdx, chapters.length + 1);
+        await onProgress(`Writing & storyboarding Chapter ${chIdx + 1}/${chapters.length}: ${ch.title}...`, chIdx, chapters.length + 1);
       }
-      const systemPrompt = `Write spoken YouTube commentary beats for Chapter ${ch.index}: "${ch.title}".
+      const systemPrompt = `Write spoken PsychToons-style psychology explainer beats + stick-figure scene choreography for Chapter ${ch.index}: "${ch.title}".
 Rules:
-- 200 to 250 words for this chapter (targeting 1,300-1,600 words across all chapters).
-- Spoken English, short punchy sentences, contractions, concrete numbers, causal turns using "but" and "therefore" instead of "and then".
+- 180 to 230 words total for this chapter.
+- Conversational, vivid, relatable spoken English—concrete micro-stories ("Picture yourself at 2 AM staring at your phone..."), contractions, "but"/"therefore" turns.
 - BANNED PHRASES (NEVER USE): ${BANNED_PHRASES.join(', ')}.
-- NEVER claim to be a human expert giving health, legal, financial, or political advice.
-- Weave in the assigned "My Take" in first person ("I think...", "Here is my take...") if provided.
-- Every factual sentence MUST reference its matching factIds in the "factIds" array ONLY (NEVER put ["F1"] inside "text"!).
-- Break into 5 to 6 concise beats of 3 to 6 seconds each (~14-24 words per beat).
-- Allowed visual types: ${allowedVisualTypes.join(', ')}. NEVER use the same visual type twice in a row.
-- Use "gta_image" (with a specific query like "GTA 6 Vice City beach trailer", "GTA 6 Lucia Jason", "GTA 6 Leonida map") for ~30% of beats so real GTA 6 / topic screenshots appear!
-- Use "ai_still" (with a vivid cinematic prompt) for ~15% of beats, "pexels_video" (concrete 2-4 word motion query like "miami neon night", "sports car highway") for ~20% of beats, and motion cards ("stat_card", "timeline", "comparison", "list_reveal", "location_card", "quote_card") for the rest.
-- Keep "onScreenText" to 2-5 punchy uppercase words (e.g. "$2B BUDGET", "VICE CITY MAP", "2026 LAUNCH").
-- Make "emphasisWords" 1-3 key impact words from the spoken text.
+- Weave in the assigned "My Take" in first person if provided.
+- Put matching factIds in "factIds" ONLY (NEVER put ["F1"] inside spoken "text"!).
+- Break into 5 to 6 crisp beats of 2 to 5 seconds each (~12-22 words per beat).
+- Vary framing, pose, expression, and prop across beats so the camera constantly shifts scale like PsychToons (medium_scene -> close_up_head -> prop_focus -> diagram_metaphor).
+- Scene choices:
+  - backdrop: cream_paper | dark_bedroom | sage_horizon | warm_interior | aged_parchment
+  - framing: medium_scene | close_up_head | prop_focus | diagram_metaphor
+  - pose: idle | walking | thinking | slumped | pointing | panicking | lightbulb | phone_bed | climbing | talking_duo
+  - expression: neutral | stressed | shocked | sad | smirk | happy | determined
+  - prop: none | alarm_clock | smartphone | lightbulb | brain_scribble | signpost | tally_marks | three_blocks | balance_scale | arrow_callout | mountain_curve
+  - sfx: pop | whoosh | ding | boom | tick | none
+- Keep "onScreenText" empty on most beats, using short 1-3 word uppercase labels ONLY for signposts/diagrams (e.g. "THE TOLL", "2:00 AM", "EFFORT").
 
 Return STRICT JSON:
 {
   "beats": [
     {
       "text": "Spoken line for this beat.",
-      "visual": { "type": "stat_card", "query": "short search query for pexels if pexels_video", "onScreenText": "SHORT CALLOUT" },
+      "visual": {
+        "type": "stick_scene",
+        "onScreenText": "",
+        "scene": {
+          "backdrop": "cream_paper",
+          "framing": "medium_scene",
+          "pose": "thinking",
+          "expression": "stressed",
+          "prop": "brain_scribble",
+          "sfx": "pop"
+        }
+      },
       "emphasisWords": ["ONE", "WORD"],
       "factIds": ["F1"],
       "myTakeUsed": false
@@ -772,57 +803,60 @@ ${facts.map((f) => `[${f.id}] ${f.claim}`).join('\n')}`;
         }
         if (!txt) continue;
         const factIds = Array.isArray(b.factIds) ? b.factIds.map(String) : [];
+        const onScreenText = b.visual?.onScreenText ? String(b.visual.onScreenText).slice(0, 28) : undefined;
         allBeats.push({
           id: uuidv4(),
           chapterIndex: Number(ch.index),
           chapterTitle: String(ch.title),
           text: txt,
           visual: {
-            type: allowedVisualTypes.includes(b.visual?.type) ? b.visual.type : 'pexels_video',
-            query: b.visual?.query ? String(b.visual.query) : project.topic,
-            prompt: b.visual?.prompt ? String(b.visual.prompt) : undefined,
-            onScreenText: b.visual?.onScreenText ? String(b.visual.onScreenText) : undefined
+            type: allowedVisualTypes.includes(b.visual?.type) ? b.visual.type : 'stick_scene',
+            onScreenText,
+            scene: sanitizeScene(b.visual?.scene, onScreenText, allBeats.length)
           },
           emphasisWords: Array.isArray(b.emphasisWords) ? b.emphasisWords.map(String) : [],
           factIds,
           myTakeUsed: Boolean(b.myTakeUsed),
-          flaggedUnverified: factIds.length === 0 && /\d{2,}|rockstar|billion|million|percent|leak|confirmed/i.test(txt)
+          flaggedUnverified: false
         });
       }
     }
 
     // Write the 0-30s Hook LAST so it promises only what the chapters actually deliver
     if (onProgress) {
-      await onProgress('Writing 0-30s Cold-Open Hook...', chapters.length, chapters.length + 1);
+      await onProgress('Writing & choreographing 0-30s Cold-Open Hook...', chapters.length, chapters.length + 1);
     }
     const hookRaw = await this.callLLM(
-      `Write the 0-30s Cold-Open Hook for this completed script.
+      `Write the 0-30s Cold-Open Hook for this completed stick-figure psychology video.
 Structure:
-- Beat 1 (0-10s): Prove the title with ONE concrete example from the script.
-- Beat 2 (10-20s): Say why it matters to the player.
-- Beat 3 (20-30s): One-line roadmap.
+- Beat 1 (0-10s): Vivid relatable hook scene (e.g. alarm clock / 2 AM phone / brain trap).
+- Beat 2 (10-20s): Why it silently runs the viewer's day.
+- Beat 3 (20-30s): One-line curiosity roadmap.
 NO greeting, NO logo, NO banned phrases.
-Return STRICT JSON: { "beats": [{ "text": "...", "visual": { "type": "chapter_title", "onScreenText": "..." }, "emphasisWords": ["..."], "factIds": ["F1"] }] }`,
+Return STRICT JSON: { "beats": [{ "text": "...", "visual": { "type": "prop_focus", "onScreenText": "...", "scene": { "backdrop": "dark_bedroom", "framing": "prop_focus", "pose": "phone_bed", "expression": "stressed", "prop": "alarm_clock", "sfx": "tick" } }, "emphasisWords": ["..."], "factIds": ["F1"] }] }`,
       `Angle: ${project.selected_angle || project.topic}\nKey takeaways delivered:\n${chapters.map((c) => `- ${c.title}: ${c.questionAnswered}`).join('\n')}`,
       true,
       true
     );
     const hookParsed = JSON.parse(hookRaw);
-    const hookBeats: ScriptBeat[] = (hookParsed.beats || []).map((b: any) => ({
-      id: uuidv4(),
-      chapterIndex: 0,
-      chapterTitle: 'Cold-Open Hook',
-      text: String(b.text || '').trim(),
-      visual: {
-        type: allowedVisualTypes.includes(b.visual?.type) ? b.visual.type : 'chapter_title',
-        query: b.visual?.query || project.topic,
-        onScreenText: b.visual?.onScreenText || 'THE REAL TRUTH'
-      },
-      emphasisWords: Array.isArray(b.emphasisWords) ? b.emphasisWords.map(String) : [],
-      factIds: Array.isArray(b.factIds) ? b.factIds.map(String) : [],
-      myTakeUsed: false,
-      flaggedUnverified: false
-    }));
+    const hookBeats: ScriptBeat[] = (hookParsed.beats || []).map((b: any, hIdx: number) => {
+      const onScreenText = b.visual?.onScreenText ? String(b.visual.onScreenText).slice(0, 28) : undefined;
+      return {
+        id: uuidv4(),
+        chapterIndex: 0,
+        chapterTitle: 'Cold-Open Hook',
+        text: String(b.text || '').trim(),
+        visual: {
+          type: allowedVisualTypes.includes(b.visual?.type) ? b.visual.type : 'stick_scene',
+          onScreenText,
+          scene: sanitizeScene(b.visual?.scene, onScreenText, hIdx)
+        },
+        emphasisWords: Array.isArray(b.emphasisWords) ? b.emphasisWords.map(String) : [],
+        factIds: Array.isArray(b.factIds) ? b.factIds.map(String) : [],
+        myTakeUsed: false,
+        flaggedUnverified: false
+      };
+    });
 
     const finalBeats = [...hookBeats, ...allBeats];
     const wordCount = finalBeats.reduce((acc, b) => acc + b.text.split(/\s+/).filter(Boolean).length, 0);
@@ -863,17 +897,17 @@ Return STRICT JSON: { "beats": [{ "text": "...", "visual": { "type": "chapter_ti
     const facts: FactItem[] = JSON.parse(project.facts_json || '[]');
 
     const raw = await this.callLLM(
-      `Generate YouTube packaging strictly grounded in the script.
+      `Generate YouTube packaging strictly grounded in this psychology/human-behavior script.
 Return STRICT JSON:
 {
-  "titles": ["5 honest titles <= 60 chars each, meaningfully different angles"],
+  "titles": ["5 honest curiosity titles <= 60 chars each, meaningfully different angles"],
   "thumbnailConcepts": [
-    { "headline": "1-3 WORDS MAX", "sublabel": "SHORT BADGE", "accent": "#00E5FF", "conceptNote": "distinct visual angle" },
-    { "headline": "1-3 WORDS MAX", "sublabel": "SHORT BADGE", "accent": "#F59E0B", "conceptNote": "distinct visual angle" },
-    { "headline": "1-3 WORDS MAX", "sublabel": "SHORT BADGE", "accent": "#F43F5E", "conceptNote": "distinct visual angle" }
+    { "headline": "1-3 WORDS MAX", "sublabel": "PSYCHOLOGY", "accent": "#B86B52", "pose": "panicking", "expression": "shocked" },
+    { "headline": "1-3 WORDS MAX", "sublabel": "MINDSET", "accent": "#5C768D", "pose": "thinking", "expression": "stressed" },
+    { "headline": "1-3 WORDS MAX", "sublabel": "THE TRAP", "accent": "#C99E52", "pose": "lightbulb", "expression": "smirk" }
   ],
-  "tags": ["tag1", "tag2", "tag3"],
-  "pinnedComment": "Engaging question to spark comments"
+  "tags": ["psychology", "selfimprovement", "humanbehavior"],
+  "pinnedComment": "Relatable question to spark viewer comments"
 }`,
       `Angle: ${project.selected_angle || project.topic}\nScript summary:\n${beats.slice(0, 12).map((b) => b.text).join(' ')}`,
       false,

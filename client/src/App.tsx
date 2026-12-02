@@ -26,10 +26,10 @@ export function App() {
       return tabParam;
     }
     const cached = localStorage.getItem('shortsforge_tab');
-    if (cached === 'project' || cached === 'schedule' || cached === 'copilot' || cached === 'longform' || cached === 'script_studio') {
+    if (cached === 'project' || cached === 'schedule' || cached === 'copilot' || cached === 'longform' || cached === 'script_studio' || cached === 'home') {
       return cached;
     }
-    return 'home';
+    return 'script_studio';
   });
 
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
@@ -100,7 +100,7 @@ export function App() {
   };
 
   // Sync tab and project state to localStorage and history URL
-  const handleSelectTab = (tab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform') => {
+  const handleSelectTab = (tab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform' | 'script_studio') => {
     setCurrentTab(tab);
     localStorage.setItem('shortsforge_tab', tab);
 

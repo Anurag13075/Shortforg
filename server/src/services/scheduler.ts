@@ -482,7 +482,7 @@ export class SchedulerService {
         return `${stamp} - ${ch.title}`;
       });
 
-      const autoDescription = `${proj.title || proj.topic}\n\n${proj.script_outline || ''}\n\nTIMESTAMPS:\n${timestampLines.join('\n')}\n\n#GTA6 #GrandTheftAuto6 #Gaming`;
+      const autoDescription = `${proj.title || proj.topic}\n\n${proj.script_outline || ''}\n\nTIMESTAMPS:\n${timestampLines.join('\n')}\n\n#Psychology #SelfImprovement #Animation`;
       const description = proj.description && proj.description.trim().length > 0
         ? proj.description.trim()
         : autoDescription;
@@ -495,7 +495,7 @@ export class SchedulerService {
         thumbnailPath: thumbFullPath,
         title: proj.title || proj.topic,
         description,
-        tags: ['GTA6', 'GrandTheftAuto6', 'RockstarGames', 'GTA6Leaks', 'Gaming'],
+        tags: ['Psychology', 'SelfImprovement', 'Animation', 'HumanBehavior', 'Mindset'],
         aiDisclosure: Boolean(proj.ai_disclosure)
       });
 

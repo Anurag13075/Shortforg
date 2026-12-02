@@ -33,9 +33,9 @@ export class MediaFinderService {
    * Search real GTA 6 / topic images via DuckDuckGo Images & Bing Images fallback.
    * Downloads and caches high-res images locally (never watermarks/hotlink failures).
    */
-  static async searchTopicImage(query: string, topicHint = 'GTA 6', usedPaths?: Set<string>): Promise<MediaAssetResult | null> {
+  static async searchTopicImage(query: string, topicHint = 'psychology concept', usedPaths?: Set<string>): Promise<MediaAssetResult | null> {
     this.ensureCacheDir();
-    const fullQuery = /gta/i.test(query) ? query : `${topicHint} ${query}`.trim();
+    const fullQuery = `${topicHint} ${query}`.trim();
     const hash = crypto.createHash('md5').update(fullQuery.toLowerCase()).digest('hex').slice(0, 12);
     const metaFile = path.join(this.cacheDir, `img_${hash}.json`);
     const imgFile = path.join(this.cacheDir, `img_${hash}.jpg`);
@@ -150,7 +150,7 @@ export class MediaFinderService {
    */
   static async generateAiScene(prompt: string, seedOffset = 0): Promise<MediaAssetResult | null> {
     this.ensureCacheDir();
-    const styledPrompt = `${prompt}, GTA 6 Vice City neon Miami cinematic lighting, ultra detailed concept art, 16:9 widescreen, no text, no watermark`;
+    const styledPrompt = `${prompt}, minimalist hand-drawn ink illustration on warm textured cream paper, clean editorial art, no text, no watermark`;
     const hash = crypto.createHash('md5').update(`${styledPrompt}_${seedOffset}`).digest('hex').slice(0, 12);
     const imgFile = path.join(this.cacheDir, `ai_${hash}.jpg`);
     const metaFile = path.join(this.cacheDir, `ai_${hash}.json`);

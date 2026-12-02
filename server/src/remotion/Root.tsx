@@ -15,8 +15,8 @@ export const RemotionRoot: React.FC = () => {
         width={1920}
         height={1080}
         defaultProps={{
-          title: 'GTA 6 Analysis',
-          theme: { bg: '#090910', accent: '#00E5FF', secondary: '#FF2E93' },
+          title: 'The Psychology of Discipline',
+          theme: { bg: '#F5EFE2', accent: '#B86B52', secondary: '#5C768D' },
           beats: []
         } satisfies DocumentaryProps}
         calculateMetadata={({ props }: { props: any }) => {
@@ -33,8 +33,8 @@ export const RemotionRoot: React.FC = () => {
         width={1080}
         height={1920}
         defaultProps={{
-          hookTitle: 'HIDDEN DETAIL',
-          theme: { bg: '#090910', accent: '#00E5FF', secondary: '#FF2E93' },
+          hookTitle: 'WHY IT HAPPENS',
+          theme: { bg: '#F5EFE2', accent: '#B86B52', secondary: '#5C768D' },
           beats: []
         } satisfies ShortsProps}
         calculateMetadata={({ props }: { props: any }) => {
@@ -49,10 +49,12 @@ export const RemotionRoot: React.FC = () => {
         width={1280}
         height={720}
         defaultProps={{
-          headline: 'HIDDEN RULE',
-          sublabel: 'GTA 6',
-          accent: '#00E5FF',
-          bg: '#090910'
+          headline: 'THE 2 AM TRAP',
+          sublabel: 'PSYCHOLOGY',
+          accent: '#B86B52',
+          bg: '#F5EFE2',
+          pose: 'phone_bed',
+          expression: 'stressed'
         } satisfies ThumbnailProps}
       />
     </>

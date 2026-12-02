@@ -296,7 +296,7 @@ export class YouTubeService {
 
     const finalTags = Array.isArray(tags) && tags.length > 0
       ? tags.map((t) => t.replace(/^#/, ''))
-      : ['GTA6', 'GrandTheftAuto6', 'Gaming', 'RockstarGames', 'GTA6Leaks'];
+      : ['Psychology', 'SelfImprovement', 'AnimatedStory', 'HumanBehavior', 'Explainer'];
 
     const videoFileSize = fs.statSync(videoPath).size;
 

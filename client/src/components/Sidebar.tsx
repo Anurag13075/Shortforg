@@ -27,14 +27,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   health
 }) => {
   const navItemClass = (active: boolean) =>
-    `group relative w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] transition-all duration-150 ${
+    `group relative w-full flex items-center justify-between px-3 py-2 rounded-[10px] text-[13px] tracking-[-0.01em] transition-all duration-150 ${
       active
-        ? 'bg-white/[0.08] text-white font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] border border-white/[0.1]'
-        : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.035] border border-transparent'
+        ? 'bg-neutral-900 text-neutral-50 font-medium ring-1 ring-white/10 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
+        : 'text-neutral-400 hover:text-neutral-100 hover:bg-white/[0.04]'
     }`;
 
   return (
-    <aside className="w-64 shrink-0 hidden lg:flex flex-col justify-between border-r border-white/[0.06] bg-[#070709]/95 backdrop-blur-2xl p-4 h-screen sticky top-0 z-40 select-none">
+    <aside className="w-64 shrink-0 hidden lg:flex flex-col justify-between border-r border-white/[0.07] bg-black p-4 h-screen sticky top-0 z-40 select-none">
       {/* Top Branding & Navigation */}
       <div className="space-y-6">
         {/* Brand Header */}
@@ -88,11 +88,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button onClick={() => onSelectTab('script_studio')} className={navItemClass(currentTab === 'script_studio')}>
             <div className="flex items-center gap-2.5">
-              <Sparkles className={`w-4 h-4 transition-colors ${currentTab === 'script_studio' ? 'text-emerald-300' : 'text-zinc-400 group-hover:text-emerald-300'}`} />
-              <span>Script Studio</span>
+              <Sparkles className={`w-4 h-4 transition-colors ${currentTab === 'script_studio' ? 'text-[#5b92ff]' : 'text-neutral-500 group-hover:text-neutral-200'}`} />
+              <span>Stick-Figure Studio</span>
             </div>
-            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/25 text-emerald-300">
-              PRO
+            <span className="text-[9px] font-mono font-medium px-1.5 py-0.5 rounded bg-neutral-900 border border-[#5b92ff]/40 text-[#5b92ff]">
+              NEW
             </span>
           </button>
 

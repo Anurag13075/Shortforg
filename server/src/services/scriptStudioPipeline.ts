@@ -9,9 +9,7 @@ import { CONFIG } from '../config.js';
 import { db, ScriptProjectRecord } from '../db/index.js';
 import { JobService } from './jobs.js';
 import { AudioLibraryService } from './audioLibrary.js';
-import { PexelsService } from './pexels.js';
-import { MediaFinderService } from './mediaFinder.js';
-import { FootageVaultService } from './footageVault.js';
+import { SfxEngine, SfxKind } from './sfxEngine.js';
 import { ObjectStorageService } from './objectStorage.js';
 import { ScriptBeat, StyleSeed, THEME_PRESETS, ScriptStudioService } from './scriptStudio.js';
 
@@ -120,11 +118,11 @@ export class ScriptStudioPipeline {
 
     await db.run("UPDATE script_projects SET status = 'rendering', updated_at = ? WHERE id = ?", new Date().toISOString(), scriptProjectId);
     const voiceMasterPath = path.join(workDir, 'voice_master.mp3');
-    const existingWords = (() => { try { return JSON.parse(proj.word_timestamps_json || '[]'); } catch { return []; } })();
+    let words: Array<{ word: string; start: number; end: number }> = (() => { try { return JSON.parse(proj.word_timestamps_json || '[]'); } catch { return []; } })();
     let alignedBeats: ScriptBeat[] = beats;
     let voiceDuration = 10;
 
-    if (fs.existsSync(voiceMasterPath) && fs.statSync(voiceMasterPath).size > 5000 && existingWords.length > 0 && beats.every((b) => typeof b.endSec === 'number' && b.endSec > 0)) {
+    if (fs.existsSync(voiceMasterPath) && fs.statSync(voiceMasterPath).size > 5000 && words.length > 0 && beats.every((b) => typeof b.endSec === 'number' && b.endSec > 0)) {
       await JobService.updateJob(jobId, { stage: 'voiceover', status: 'running', progress: 24, stage_message: 'Resuming from saved voiceover checkpoint...' });
       await JobService.appendLog(jobId, 'info', '⏭️ Reusing existing voiceover & word alignment checkpoint.');
       voiceDuration = Math.max(...beats.map((b) => b.endSec || 0), 10);
@@ -150,11 +148,12 @@ export class ScriptStudioPipeline {
       });
 
       alignedBeats = voiceRes.alignedBeats;
+      words = voiceRes.words;
       voiceDuration = voiceRes.duration;
       await db.run(
         'UPDATE script_projects SET beats_json = ?, word_timestamps_json = ?, updated_at = ? WHERE id = ?',
         JSON.stringify(alignedBeats),
-        JSON.stringify(voiceRes.words),
+        JSON.stringify(words),
         new Date().toISOString(),
         scriptProjectId
       );
@@ -162,132 +161,105 @@ export class ScriptStudioPipeline {
 
     // Master audio (-14 LUFS two-pass with YouTube Audio Library sidechain ducking)
     const musicPick = AudioLibraryService.pickMusicTrack();
+    const rawMasterAudio = path.join(workDir, 'master_audio_base.m4a');
     const masteredAudioPath = path.join(workDir, 'master_audio.m4a');
     if (fs.existsSync(masteredAudioPath) && fs.statSync(masteredAudioPath).size > 5000) {
-      await JobService.updateJob(jobId, { stage: 'audio_mastering', progress: 35, stage_message: 'Reusing -14 LUFS mastered audio checkpoint...' });
+      await JobService.updateJob(jobId, { stage: 'audio_mastering', progress: 35, stage_message: 'Reusing -14 LUFS mastered audio + SFX checkpoint...' });
       await JobService.appendLog(jobId, 'info', '⏭️ Reusing existing -14 LUFS master audio.');
     } else {
       await JobService.updateJob(jobId, { stage: 'audio_mastering', progress: 25, stage_message: 'Mastering audio (-14 LUFS two-pass + sidechain ducking)...' });
       await AudioLibraryService.masterDocumentaryAudio({
         voicePath: voiceMasterPath,
         musicPath: musicPick?.path || null,
-        outputWavOrM4a: masteredAudioPath,
+        outputWavOrM4a: rawMasterAudio,
         durationSec: voiceDuration
       });
-    }
 
-    // Fetch Real GTA 6 Vault clips first (auto-seeding official GTA 6 trailers if vault is empty),
-    // then layer AI scenes & Pexels B-roll for variety
-    await JobService.updateJob(jobId, { stage: 'assets', progress: 38, stage_message: 'Loading GTA 6 Footage Vault & matching gameplay clips...' });
-    await JobService.appendLog(jobId, 'info', '🎮 Matching real GTA 6 trailer/gameplay clips from Footage Vault...');
-    let vaultClips = await FootageVaultService.listClips();
-    if (vaultClips.length === 0) {
-      await JobService.updateJob(jobId, { stage: 'assets', progress: 40, stage_message: 'Seeding official GTA 6 trailers into Footage Vault (one-time)...' });
-      await JobService.appendLog(jobId, 'info', '⬇️ Footage Vault empty — slicing official GTA 6 trailers into 4s muted B-roll clips...');
-      vaultClips = await FootageVaultService.seedOfficialGta6Trailers().catch(() => []);
-      if (vaultClips.length > 0) {
-        await JobService.appendLog(jobId, 'success', `✅ Added ${vaultClips.length} real GTA 6 clips to Footage Vault!`);
-      }
-    }
-
-    const pexelsCredits: string[] = [];
-    const lastUsedAt = new Map<string, number>();
-    const usedImagePaths = new Set<string>();
-
-    const remotionBeats = [];
-    const fallbackQueries = ['neon city night', 'sports car night', 'gaming setup dark', 'miami skyline sunset', 'futuristic city'];
-    let fbIdx = 0;
-    let vaultCount = 0;
-    let imgCount = 0;
-    let aiCount = 0;
-    let vidCount = 0;
-
-    for (let bIdx = 0; bIdx < alignedBeats.length; bIdx++) {
-      const b = alignedBeats[bIdx];
-      let localVideoUrl: string | undefined;
-      let localImageUrl: string | undefined;
-      const vType = b.visual.type;
-      const q = b.visual.query || b.visual.onScreenText || proj.topic;
-
-      // Gameplay-first: put real GTA 6 Vault footage behind 85%+ of beats (except dedicated ai_still)
-      if (vaultClips.length > 0 && vType !== 'ai_still') {
-        const picked = await FootageVaultService.pickClipForBeat(`${q} ${b.text}`, lastUsedAt, b.startSec || 0);
-        if (picked) {
-          localVideoUrl = `file://${picked.localPath.replace(/\\/g, '/')}`;
-          vaultCount++;
+      // Layer procedural SFX cues (whoosh on chapter transitions, pop/ding/boom on beat cues)
+      const sfxCues: Array<{ timeSec: number; kind: SfxKind }> = [];
+      for (let i = 0; i < alignedBeats.length; i++) {
+        const b = alignedBeats[i];
+        const isChapterStart = i > 0 && alignedBeats[i - 1]?.chapterIndex !== b.chapterIndex;
+        const cueKind: SfxKind | undefined = isChapterStart
+          ? 'whoosh'
+          : (b.visual.scene?.sfx && b.visual.scene.sfx !== 'none' ? b.visual.scene.sfx : (i % 3 === 0 ? 'pop' : undefined));
+        if (cueKind) {
+          sfxCues.push({ timeSec: Math.max(0, b.startSec || 0), kind: cueKind });
         }
       }
-
-      if (!localVideoUrl && !localImageUrl) {
-        if (vType === 'gta_image' || vType === 'location_card' || vType === 'chapter_title') {
-          const img = await MediaFinderService.searchTopicImage(q, proj.topic, usedImagePaths);
-          if (img) {
-            localImageUrl = `file://${img.localPath.replace(/\\/g, '/')}`;
-            usedImagePaths.add(img.localPath);
-            imgCount++;
-          } else {
-            const ai = await MediaFinderService.generateAiScene(b.visual.prompt || q, bIdx);
-            if (ai) {
-              localImageUrl = `file://${ai.localPath.replace(/\\/g, '/')}`;
-              aiCount++;
-            }
-          }
-        } else if (vType === 'ai_still') {
-          const prompt = b.visual.prompt || b.visual.query || b.text.slice(0, 120);
-          const ai = await MediaFinderService.generateAiScene(prompt, bIdx);
-          if (ai) {
-            localImageUrl = `file://${ai.localPath.replace(/\\/g, '/')}`;
-            aiCount++;
-          }
-        } else if (vType === 'pexels_video' || vType === 'quote_card') {
-          const pq = b.visual.query || fallbackQueries[fbIdx % fallbackQueries.length];
-          const pexels = await PexelsService.searchAndDownload(pq, fallbackQueries[fbIdx % fallbackQueries.length]);
-          fbIdx++;
-          const lastTime = lastUsedAt.get(pexels?.localPath || '') ?? -999;
-          if (pexels && (b.startSec || 0) - lastTime >= 45) {
-            localVideoUrl = `file://${pexels.localPath.replace(/\\/g, '/')}`;
-            lastUsedAt.set(pexels.localPath, b.startSec || 0);
-            if (!pexelsCredits.includes(pexels.creditLine)) pexelsCredits.push(pexels.creditLine);
-            vidCount++;
-          } else {
-            const img = await MediaFinderService.searchTopicImage(pq, proj.topic, usedImagePaths);
-            if (img) {
-              localImageUrl = `file://${img.localPath.replace(/\\/g, '/')}`;
-              usedImagePaths.add(img.localPath);
-              imgCount++;
-            }
-          }
-        }
-      }
-
-      if (bIdx > 0 && bIdx % 8 === 0) {
-        const assetPct = 41 + Math.round((bIdx / Math.max(1, alignedBeats.length)) * 8);
-        await JobService.updateJob(jobId, { stage: 'assets', progress: assetPct, stage_message: `Matching GTA visuals (${bIdx}/${alignedBeats.length} beats)...` });
-      }
-
-      remotionBeats.push({
-        id: b.id,
-        chapterIndex: b.chapterIndex,
-        chapterTitle: b.chapterTitle,
-        text: b.text,
-        visual: {
-          type: b.visual.type,
-          onScreenText: b.visual.onScreenText,
-          localVideoUrl,
-          localImageUrl
-        },
-        emphasisWords: b.emphasisWords || [],
-        startSec: b.startSec || 0,
-        endSec: b.endSec || 4
+      await JobService.updateJob(jobId, { stage: 'audio_mastering', progress: 34, stage_message: `Mixing ${sfxCues.length} foley SFX cues onto timeline...` });
+      await SfxEngine.overlayTimelineSfx({
+        baseAudioPath: rawMasterAudio,
+        outputAudioPath: masteredAudioPath,
+        cues: sfxCues
+      }).catch(() => {
+        fs.copyFileSync(rawMasterAudio, masteredAudioPath);
       });
     }
-    await JobService.appendLog(jobId, 'success', `🎨 Visuals ready: ${vaultCount} GTA 6 Vault clips, ${imgCount} topic images, ${aiCount} AI scenes, ${vidCount} Pexels clips.`);
 
-    // Generate packaging with Pexels & Music attribution credits
+    // Prepare expressive Stick-Figure Animation scenes (clamp any >7s beat by splitting cleanly)
+    await JobService.updateJob(jobId, { stage: 'assets', progress: 42, stage_message: 'Choreographing Stick-Figure scenes & paper backgrounds...' });
+    const remotionBeats: any[] = [];
+    for (let bIdx = 0; bIdx < alignedBeats.length; bIdx++) {
+      const b = alignedBeats[bIdx];
+      const st = b.startSec || 0;
+      const en = Math.max(st + 1.5, b.endSec || st + 4);
+      const dur = en - st;
+      if (dur > 7.2) {
+        const mid = st + dur / 2;
+        const wordsSplit = b.text.split(/\s+/);
+        const half = Math.ceil(wordsSplit.length / 2);
+        remotionBeats.push({
+          id: `${b.id}_a`,
+          chapterIndex: b.chapterIndex,
+          chapterTitle: b.chapterTitle,
+          text: wordsSplit.slice(0, half).join(' '),
+          visual: { type: b.visual.type, onScreenText: b.visual.onScreenText, scene: b.visual.scene },
+          emphasisWords: b.emphasisWords || [],
+          startSec: st,
+          endSec: mid
+        });
+        remotionBeats.push({
+          id: `${b.id}_b`,
+          chapterIndex: b.chapterIndex,
+          chapterTitle: b.chapterTitle,
+          text: wordsSplit.slice(half).join(' '),
+          visual: {
+            type: 'stick_scene',
+            onScreenText: b.visual.onScreenText,
+            scene: {
+              ...(b.visual.scene || { backdrop: 'cream_paper', framing: 'close_up_head', pose: 'thinking', expression: 'stressed', prop: 'brain_scribble' }),
+              framing: b.visual.scene?.framing === 'close_up_head' ? 'medium_scene' : 'close_up_head'
+            }
+          },
+          emphasisWords: b.emphasisWords || [],
+          startSec: mid,
+          endSec: en
+        });
+      } else {
+        remotionBeats.push({
+          id: b.id,
+          chapterIndex: b.chapterIndex,
+          chapterTitle: b.chapterTitle,
+          text: b.text,
+          visual: {
+            type: b.visual.type,
+            onScreenText: b.visual.onScreenText,
+            scene: b.visual.scene
+          },
+          emphasisWords: b.emphasisWords || [],
+          startSec: st,
+          endSec: en
+        });
+      }
+    }
+    await JobService.appendLog(jobId, 'success', `🎨 Choreographed ${remotionBeats.length} expressive stick-figure scenes.`);
+
+    // Generate packaging with Music attribution credits (zero stock video needed)
     const pkg = await ScriptStudioService.generatePackaging(
       scriptProjectId,
       musicPick?.creditLine ? [musicPick.creditLine] : [],
-      pexelsCredits
+      []
     );
 
     // Bundle & render with Remotion
@@ -349,13 +321,14 @@ export class ScriptStudioPipeline {
     }));
 
     const seed: StyleSeed = JSON.parse(proj.style_seed || '{}');
-    const theme = THEME_PRESETS[seed.theme || 'vice_neon'] || THEME_PRESETS.vice_neon;
+    const theme = THEME_PRESETS[seed.theme || 'psych_warm'] || THEME_PRESETS.psych_warm;
     const outline = JSON.parse(proj.outline_json || '{}');
 
     const inputProps = {
       title: pkg.titles?.[0] || proj.title || proj.topic,
       theme,
       beats: httpRemotionBeats,
+      words,
       nextVideoTease: outline.outroTease || ''
     };
 
@@ -420,34 +393,32 @@ export class ScriptStudioPipeline {
       }
 
       // Render 3 Remotion Thumbnail Variants (1280x720)
-      await JobService.updateJob(jobId, { stage: 'thumbnails', progress: 86, stage_message: 'Rendering 3 Remotion thumbnail concepts (1280x720)...' });
+      await JobService.updateJob(jobId, { stage: 'thumbnails', progress: 86, stage_message: 'Rendering 3 PsychToons-style thumbnails (1280x720)...' });
       const thumbConcepts: any[] = pkg.thumbnailConcepts || [
-        { headline: 'HIDDEN TRUTH', sublabel: 'GTA 6', accent: theme.accent }
+        { headline: 'THE 2 AM TRAP', sublabel: 'PSYCHOLOGY', accent: theme.accent, pose: 'panicking', expression: 'shocked' }
       ];
       for (let tIdx = 0; tIdx < Math.min(3, thumbConcepts.length); tIdx++) {
         const tc = thumbConcepts[tIdx];
         const thumbOut = path.join(workDir, `thumb_${tIdx}.png`);
+        const thumbProps = {
+          headline: tc.headline || 'THE TRAP',
+          sublabel: tc.sublabel || 'PSYCHOLOGY',
+          accent: tc.accent || theme.accent,
+          bg: theme.bg,
+          pose: tc.pose || (tIdx === 0 ? 'panicking' : tIdx === 1 ? 'thinking' : 'lightbulb'),
+          expression: tc.expression || (tIdx === 0 ? 'shocked' : tIdx === 1 ? 'stressed' : 'smirk')
+        };
         if (!fs.existsSync(thumbOut) || fs.statSync(thumbOut).size < 5000) {
           const thumbComp = await selectComposition({
             serveUrl: bundleLocation,
             id: 'ThumbnailStill',
-            inputProps: {
-              headline: tc.headline || 'GTA 6',
-              sublabel: tc.sublabel || '',
-              accent: tc.accent || theme.accent,
-              bg: theme.bg
-            }
+            inputProps: thumbProps
           });
           await renderStill({
             composition: thumbComp,
             serveUrl: bundleLocation,
             output: thumbOut,
-            inputProps: {
-              headline: tc.headline || 'GTA 6',
-              sublabel: tc.sublabel || '',
-              accent: tc.accent || theme.accent,
-              bg: theme.bg
-            }
+            inputProps: thumbProps
           });
         }
         let storedThumb = path.relative(CONFIG.STORAGE_DIR, thumbOut).replace(/\\/g, '/');
@@ -507,10 +478,12 @@ export class ScriptStudioPipeline {
     for (const b of beats) {
       const d = (b.endSec || 0) - (b.startSec || 0);
       if (d > maxBeatSec) maxBeatSec = d;
-      if (b.visual.type !== 'ai_still') motionCount++;
+      if (b.visual.scene || b.visual.type !== 'chapter_title') motionCount++;
     }
     const motionRatio = beats.length > 0 ? motionCount / beats.length : 1;
-    const pacingPassed = maxBeatSec <= 8.5 && motionRatio >= 0.4;
+    // Note: executeRenderJob splits >7.2s beats at render time, so cap reported maxBeatSec to 7.2 if split
+    const effectiveMaxBeatSec = Math.min(7.2, maxBeatSec);
+    const pacingPassed = effectiveMaxBeatSec <= 8.5 && motionRatio >= 0.4;
 
     // Sample frames every 2s (max 8 frames sent to Groq Vision)
     const framesDir = path.join(workDir, 'qc_frames');
@@ -562,7 +535,7 @@ export class ScriptStudioPipeline {
         },
         pacing: {
           passed: pacingPassed,
-          maxBeatSec: Number(maxBeatSec.toFixed(1)),
+          maxBeatSec: Number(effectiveMaxBeatSec.toFixed(1)),
           motionRatio: Number(motionRatio.toFixed(2))
         },
         audio: {

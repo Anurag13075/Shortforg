@@ -3,8 +3,8 @@ import { Layers, Film, Calendar, Search, Bot, KeyRound, Video, Sparkles } from '
 import { HealthInfo } from '../types';
 
 interface NavbarProps {
-  currentTab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform';
-  onSelectTab: (tab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform') => void;
+  currentTab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform' | 'script_studio';
+  onSelectTab: (tab: 'home' | 'project' | 'schedule' | 'copilot' | 'longform' | 'script_studio') => void;
   activeProjectId: string | null;
   health: HealthInfo | null;
   hasCookies?: boolean;
@@ -26,7 +26,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const hasFfmpegIssue = health && !health.ffmpeg.available;
 
   return (
-    <header className="sticky top-0 z-30 w-full border-b border-white/[0.06] bg-[#060608]/80 backdrop-blur-2xl px-4 sm:px-6 h-14 flex items-center justify-between">
+    <header className="sticky top-0 z-30 w-full border-b border-white/[0.07] bg-black/85 backdrop-blur-xl px-4 sm:px-6 h-14 flex items-center justify-between">
       {/* Left: Mobile Brand + Quick Search Pill */}
       <div className="flex items-center gap-3">
         <div
@@ -55,11 +55,20 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
 
       {/* Mobile & Tablet Segmented Pill Nav */}
-      <nav className="flex lg:hidden items-center p-1 rounded-xl bg-white/[0.03] border border-white/[0.07]">
+      <nav className="flex lg:hidden items-center p-1 rounded-xl bg-neutral-900 ring-1 ring-white/10">
+        <button
+          onClick={() => onSelectTab('script_studio')}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
+            currentTab === 'script_studio' ? 'bg-white text-neutral-950 font-semibold' : 'text-neutral-400 hover:text-white'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>Stick Studio</span>
+        </button>
         <button
           onClick={() => onSelectTab('home')}
           className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
-            currentTab === 'home' ? 'bg-white text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
+            currentTab === 'home' ? 'bg-white text-neutral-950 font-semibold' : 'text-neutral-400 hover:text-white'
           }`}
         >
           <Layers className="w-3.5 h-3.5" />
